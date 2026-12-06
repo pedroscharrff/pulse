@@ -35,7 +35,8 @@ import {
 import { createApp } from "../server/index.mjs";
 import { seedDatabase } from "../server/seed.mjs";
 import { backfillClinicMembers, hashPassword } from "../server/db.mjs";
-import { hardenInstallation } from "../server/auth.mjs";
+import { createIpRateLimit, hardenInstallation } from "../server/auth.mjs";
+import express from "express";
 import { assertPublicUrlConfig, origemPublica } from "../server/security.mjs";
 import crypto from "node:crypto";
 
@@ -2725,6 +2726,36 @@ try {
     const status = [];
     for (let i = 0; i < 24; i++) status.push((await fetch(`${BASE}/api/v1/patients`, { headers: { Authorization: `Bearer pls_live_errada_${i}` } })).status);
     assert.ok(status.includes(429), `tentativas seguidas são limitadas: ${status.join(",")}`);
+  });
+
+  await test("Rate limit por IP nas rotas sem login: escrita e leitura em baldes separados, 429 com Retry-After", async () => {
+    const mini = express();
+    mini.use(createIpRateLimit({ prefix: "t", windowMs: 60_000, maxRead: 3, maxWrite: 2 }));
+    mini.all("/x", (_req, res) => res.json({ ok: true }));
+    const srv = mini.listen(0, "127.0.0.1");
+    await new Promise((r) => srv.once("listening", r));
+    const url = `http://127.0.0.1:${srv.address().port}/x`;
+    try {
+      const posts = [];
+      for (let i = 0; i < 3; i++) posts.push(await fetch(url, { method: "POST" }));
+      assert.deepEqual(posts.map((r) => r.status), [200, 200, 429]);
+      assert.ok(Number(posts[2].headers.get("retry-after")) >= 1);
+      assert.equal((await posts[2].json()).code, "RATE_LIMITED");
+      const gets = [];
+      for (let i = 0; i < 4; i++) gets.push((await fetch(url)).status);
+      assert.deepEqual(gets, [200, 200, 200, 429], "leitura tem balde próprio");
+    } finally {
+      srv.close();
+    }
+  });
+
+  await test("Rate limit montado em /api/public e /api/v1; webhook do WhatsApp fora do limite", async () => {
+    const src = fs.readFileSync(new URL("../server/index.mjs", import.meta.url), "utf8");
+    const iWa = src.indexOf('app.use("/api/public/whatsapp"');
+    const iLim = src.indexOf('app.use("/api/public", publicRateLimit)');
+    const iPub = src.indexOf('app.use("/api/public", createPublicRouter');
+    assert.ok(iWa >= 0 && iWa < iLim && iLim < iPub, "limite depois do webhook e antes do router público");
+    assert.ok(src.indexOf('app.use("/api/v1", apiV1RateLimit)') < src.indexOf('app.use("/api/v1", createPublicApiV1Router'));
   });
 
   await test("Produção exige PULSO_PUBLIC_URL https; fora de produção não exige", async () => {

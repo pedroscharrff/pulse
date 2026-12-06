@@ -186,6 +186,10 @@ Coloque um proxy com HTTPS na frente: o do Dokploy ou Coolify, Caddy (`seu-domin
 | `PULSO_PUBLIC_URL` | Endereço da clínica na internet (ex.: `https://pulso.suaclinica.com.br`). É ele que vai nos links de confirmação, triagem e Pix. **Obrigatória com `NODE_ENV=production`** (precisa ser `https://`; sem ela o servidor não sobe). Fora de produção, sem ela, o Pulso usa o endereço por onde a equipe entrou no painel. |
 | `PULSO_TRUST_PROXY` | Proxy reverso confiável (ex.: `1`, `loopback`, `10.0.0.0/8`). |
 | `PULSO_DEMO=1` ou `0` | Liga ou desliga a clínica de demonstração. |
+| `PULSO_PUBLIC_RATE_READ` / `PULSO_PUBLIC_RATE_WRITE` | Limite por IP em `/api/public` a cada 10 min (padrão `600` leituras / `30` escritas). |
+| `PULSO_V1_RATE_READ` / `PULSO_V1_RATE_WRITE` | Limite por IP em `/api/v1` por minuto (padrão `300` / `120`). |
+
+O limite fica na memória do processo. Atrás de proxy, configure `PULSO_TRUST_PROXY` (senão todos os pedidos parecem vir do mesmo IP) e repita o limite no proxy.
 
 ### Desenvolvimento
 

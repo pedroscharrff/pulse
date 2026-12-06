@@ -79,6 +79,50 @@ export function createRateLimiter({
   };
 }
 
+function envLimit(name, fallback) {
+  const n = Number.parseInt(process.env[name] ?? "", 10);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+/**
+ * Limite por IP para rotas sem login (/api/public, /api/v1).
+ * Leitura (GET/HEAD/OPTIONS) e escrita contam em baldes separados.
+ * Em memória, por processo: reforce no proxy (nginx/Traefik) em produção.
+ */
+export function createIpRateLimit({ prefix, windowMs, maxRead, maxWrite }) {
+  const reads = createRateLimiter({ windowMs, maxAttempts: maxRead });
+  const writes = createRateLimiter({ windowMs, maxAttempts: maxWrite });
+  return function ipRateLimit(req, res, next) {
+    const limiter = ["GET", "HEAD", "OPTIONS"].includes(req.method) ? reads : writes;
+    const key = `${prefix}:${getClientIp(req)}`;
+    const gate = limiter.check(key);
+    if (!gate.allowed) {
+      res.setHeader("Retry-After", String(gate.retryAfterSec));
+      return res.status(429).json({ error: "Muitas requisições. Espere um pouco e tente de novo.", code: "RATE_LIMITED" });
+    }
+    limiter.hit(key);
+    next();
+  };
+}
+
+export function createPublicRateLimit() {
+  return createIpRateLimit({
+    prefix: "public",
+    windowMs: 10 * 60 * 1000,
+    maxRead: envLimit("PULSO_PUBLIC_RATE_READ", 600),
+    maxWrite: envLimit("PULSO_PUBLIC_RATE_WRITE", 30),
+  });
+}
+
+export function createApiV1RateLimit() {
+  return createIpRateLimit({
+    prefix: "v1",
+    windowMs: 60 * 1000,
+    maxRead: envLimit("PULSO_V1_RATE_READ", 300),
+    maxWrite: envLimit("PULSO_V1_RATE_WRITE", 120),
+  });
+}
+
 export function parseCookies(req) {
   const header = req.headers?.cookie;
   const result = {};
