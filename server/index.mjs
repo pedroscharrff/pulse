@@ -5,7 +5,15 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import cors from "cors";
 import express from "express";
-import { createActiveClinicMiddleware, createAuthRouter, createRateLimiter, createRequireAuth, hardenInstallation } from "./auth.mjs";
+import {
+  createActiveClinicMiddleware,
+  createApiV1RateLimit,
+  createAuthRouter,
+  createPublicRateLimit,
+  createRateLimiter,
+  createRequireAuth,
+  hardenInstallation,
+} from "./auth.mjs";
 import { createClinicalRedactor, createFilaRouter } from "./fila.mjs";
 import { backfillClinicMembers, getDb, openDatabase } from "./db.mjs";
 import { createAdminRouter } from "./routes-admin.mjs";
@@ -41,6 +49,8 @@ export function createApp({
   datasusDir = process.env.PULSO_DATASUS_DIR,
   autoSeed = true,
   rateLimiter = createRateLimiter(),
+  publicRateLimit = createPublicRateLimit(),
+  apiV1RateLimit = createApiV1RateLimit(),
   silent = false,
   whatsappDir = undefined,
   examesDir = process.env.PULSO_EXAMES_DIR || path.join(PROJECT_ROOT, "data", "exames"),
@@ -106,6 +116,8 @@ export function createApp({
   // Rotas de autenticacao e rotas publicas
   app.use("/api/auth", createAuthRouter(db, { rateLimiter }));
   app.use("/api/public/whatsapp", createWhatsAppWebhookRouter(db, wa));
+  // Rotas sem login recebem CPF e dado de saúde: limite por IP (o webhook do WhatsApp fica fora, acima).
+  app.use("/api/public", publicRateLimit);
   app.use("/api/public", createPublicRouter(db));
   app.use("/api/admin", createClinicalRedactor());
   app.use(
@@ -119,6 +131,7 @@ export function createApp({
   app.use("/api/admin", createGestaoRouter(db));
   app.use("/api/admin/midia", createMidiaRouter(db, { midiaDir }));
   app.use("/api/admin/sus", createSusAdminRouter(db, { susDbPath, packagesDir: datasusDir }));
+  app.use("/api/v1", apiV1RateLimit);
   app.use("/api/v1", createPublicApiV1Router(db));
 
   // 404 explicito para qualquer rota /api nao encontrada
