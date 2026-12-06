@@ -36,7 +36,7 @@ import { createApp } from "../server/index.mjs";
 import { seedDatabase } from "../server/seed.mjs";
 import { backfillClinicMembers, hashPassword } from "../server/db.mjs";
 import { hardenInstallation } from "../server/auth.mjs";
-import { origemPublica } from "../server/security.mjs";
+import { assertPublicUrlConfig, origemPublica } from "../server/security.mjs";
 import crypto from "node:crypto";
 
 let passed = 0;
@@ -2725,6 +2725,27 @@ try {
     const status = [];
     for (let i = 0; i < 24; i++) status.push((await fetch(`${BASE}/api/v1/patients`, { headers: { Authorization: `Bearer pls_live_errada_${i}` } })).status);
     assert.ok(status.includes(429), `tentativas seguidas são limitadas: ${status.join(",")}`);
+  });
+
+  await test("Produção exige PULSO_PUBLIC_URL https; fora de produção não exige", async () => {
+    const antes = { env: process.env.NODE_ENV, url: process.env.PULSO_PUBLIC_URL };
+    const restaura = (k, v) => (v === undefined ? delete process.env[k] : (process.env[k] = v));
+    try {
+      delete process.env.PULSO_PUBLIC_URL;
+      process.env.NODE_ENV = "development";
+      assert.doesNotThrow(() => assertPublicUrlConfig());
+      process.env.NODE_ENV = "production";
+      assert.throws(() => assertPublicUrlConfig(), /PULSO_PUBLIC_URL/);
+      process.env.PULSO_PUBLIC_URL = "http://pulso.exemplo.com.br";
+      assert.throws(() => assertPublicUrlConfig(), /https/);
+      process.env.PULSO_PUBLIC_URL = "nao-e-url";
+      assert.throws(() => assertPublicUrlConfig());
+      process.env.PULSO_PUBLIC_URL = "https://pulso.exemplo.com.br";
+      assert.doesNotThrow(() => assertPublicUrlConfig());
+    } finally {
+      restaura("NODE_ENV", antes.env);
+      restaura("PULSO_PUBLIC_URL", antes.url);
+    }
   });
 
 } finally {
