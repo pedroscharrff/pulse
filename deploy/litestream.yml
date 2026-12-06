@@ -1,0 +1,8 @@
+# Réplica contínua do banco do Pulso (Litestream). Só entra em uso com
+# LITESTREAM_REPLICA_URL definida (ver scripts/docker-entrypoint.sh).
+# Credenciais S3 pelo ambiente: LITESTREAM_ACCESS_KEY_ID e
+# LITESTREAM_SECRET_ACCESS_KEY. Nunca neste arquivo.
+dbs:
+  - path: ${PULSO_DB_PATH}
+    replica:
+      url: ${LITESTREAM_REPLICA_URL}

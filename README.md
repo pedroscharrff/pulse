@@ -173,6 +173,7 @@ Abra <http://127.0.0.1:4320/admin>. Para parar e iniciar de novo: `docker stop p
 - **`/app/data` é obrigatório:** é ali que ficam o banco, a chave de criptografia, a sessão do WhatsApp, fotos, exames e anexos. Sem o volume, tudo some a cada deploy.
 - **Crie sua conta logo depois do deploy.** Em produção, a primeira conta pede o **código de instalação** que aparece no log do servidor ao iniciar (ou o valor de `PULSO_SETUP_TOKEN`).
 - Faça backup de `/app/data` antes de atualizar. Para atualizar, faça o redeploy mantendo o mesmo volume.
+- **Backup contínuo do banco (recomendado):** a imagem traz o [Litestream](https://litestream.io). Defina `LITESTREAM_REPLICA_URL` (ex.: `s3://bucket/pulso`; R2, Backblaze e MinIO aceitam `?endpoint=...`) e as credenciais `LITESTREAM_ACCESS_KEY_ID` / `LITESTREAM_SECRET_ACCESS_KEY`. Cada escrita vai para o bucket em ~1 s; se o volume sumir, o container restaura o banco sozinho ao subir. Sem a variável, nada muda. O Litestream copia só o `pulso.sqlite`: fotos, exames, mídia e a sessão do WhatsApp continuam precisando do backup de `/app/data`. Checklist completo em [`docs/DEPLOY-CLINICA.md`](docs/DEPLOY-CLINICA.md).
 
 ### Num servidor (VPS), use um domínio com HTTPS
 
@@ -188,6 +189,8 @@ Coloque um proxy com HTTPS na frente: o do Dokploy ou Coolify, Caddy (`seu-domin
 | `PULSO_DEMO=1` ou `0` | Liga ou desliga a clínica de demonstração. |
 | `PULSO_PUBLIC_RATE_READ` / `PULSO_PUBLIC_RATE_WRITE` | Limite por IP em `/api/public` a cada 10 min (padrão `600` leituras / `30` escritas). |
 | `PULSO_V1_RATE_READ` / `PULSO_V1_RATE_WRITE` | Limite por IP em `/api/v1` por minuto (padrão `300` / `120`). |
+| `LITESTREAM_REPLICA_URL` | Liga o backup contínuo do banco (só no Docker). Ex.: `s3://bucket/pulso?endpoint=https://<conta>.r2.cloudflarestorage.com`. |
+| `LITESTREAM_ACCESS_KEY_ID` / `LITESTREAM_SECRET_ACCESS_KEY` | Credenciais do bucket. Use uma chave só deste bucket. |
 
 O limite fica na memória do processo. Atrás de proxy, configure `PULSO_TRUST_PROXY` (senão todos os pedidos parecem vir do mesmo IP) e repita o limite no proxy.
 
@@ -279,6 +282,7 @@ Dados de saúde são **dados sensíveis** pela LGPD. A clínica que instala o Pu
 - [Módulos e telas](./docs/MODULOS-E-TELAS.md)
 - [Arquitetura e API](./docs/ARQUITETURA-E-API.md)
 - [DATASUS e SUS](./docs/DATASUS-E-SUS.md)
+- [Checklist de deploy por clínica](./docs/DEPLOY-CLINICA.md)
 - [Guia de design](./DESIGN.md)
 - [Termos de uso](./TERMOS-DE-USO.md)
 - [Aviso de privacidade](./POLITICA-DE-PRIVACIDADE.md)
