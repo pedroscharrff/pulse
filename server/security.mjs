@@ -238,6 +238,20 @@ function normalizarOrigem(valor) {
   }
 }
 
+/**
+ * Em produção, PULSO_PUBLIC_URL é obrigatória e precisa ser https: sem ela os links públicos
+ * (confirmação, triagem, Pix, .ics) seguiriam o Host de quem fez login por último.
+ */
+export function assertPublicUrlConfig() {
+  if (!isProduction()) return;
+  const origem = normalizarOrigem(process.env.PULSO_PUBLIC_URL);
+  if (!origem || !origem.startsWith("https://")) {
+    throw new Error(
+      "PULSO_PUBLIC_URL é obrigatória em produção e deve começar com https:// (ex.: https://pulso.suaclinica.com.br).",
+    );
+  }
+}
+
 /** Origem do pedido de quem está logado (req.protocol respeita o "trust proxy"; X-Forwarded-Host cru não). */
 export function origemDoPainel(req) {
   const env = normalizarOrigem(process.env.PULSO_PUBLIC_URL);
