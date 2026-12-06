@@ -37,7 +37,7 @@ import { seedDatabase } from "../server/seed.mjs";
 import { backfillClinicMembers, hashPassword } from "../server/db.mjs";
 import { createIpRateLimit, hardenInstallation } from "../server/auth.mjs";
 import express from "express";
-import { origemPublica } from "../server/security.mjs";
+import { assertPublicUrlConfig, origemPublica } from "../server/security.mjs";
 import crypto from "node:crypto";
 
 let passed = 0;
@@ -2756,6 +2756,27 @@ try {
     const iPub = src.indexOf('app.use("/api/public", createPublicRouter');
     assert.ok(iWa >= 0 && iWa < iLim && iLim < iPub, "limite depois do webhook e antes do router público");
     assert.ok(src.indexOf('app.use("/api/v1", apiV1RateLimit)') < src.indexOf('app.use("/api/v1", createPublicApiV1Router'));
+  });
+
+  await test("Produção exige PULSO_PUBLIC_URL https; fora de produção não exige", async () => {
+    const antes = { env: process.env.NODE_ENV, url: process.env.PULSO_PUBLIC_URL };
+    const restaura = (k, v) => (v === undefined ? delete process.env[k] : (process.env[k] = v));
+    try {
+      delete process.env.PULSO_PUBLIC_URL;
+      process.env.NODE_ENV = "development";
+      assert.doesNotThrow(() => assertPublicUrlConfig());
+      process.env.NODE_ENV = "production";
+      assert.throws(() => assertPublicUrlConfig(), /PULSO_PUBLIC_URL/);
+      process.env.PULSO_PUBLIC_URL = "http://pulso.exemplo.com.br";
+      assert.throws(() => assertPublicUrlConfig(), /https/);
+      process.env.PULSO_PUBLIC_URL = "nao-e-url";
+      assert.throws(() => assertPublicUrlConfig());
+      process.env.PULSO_PUBLIC_URL = "https://pulso.exemplo.com.br";
+      assert.doesNotThrow(() => assertPublicUrlConfig());
+    } finally {
+      restaura("NODE_ENV", antes.env);
+      restaura("PULSO_PUBLIC_URL", antes.url);
+    }
   });
 
 } finally {

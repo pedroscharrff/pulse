@@ -27,6 +27,7 @@ import { createAtendimentoService } from "./atendimento.mjs";
 import { seedDatabase } from "./seed.mjs";
 import { createPrimeiroAcessoRouter, ensurePrimeiroAcessoSchema } from "./primeiro-acesso.mjs";
 import {
+  assertPublicUrlConfig,
   buildAllowedOrigins,
   createAuditMiddleware,
   createCsrfGuard,
@@ -56,6 +57,7 @@ export function createApp({
   examesDir = process.env.PULSO_EXAMES_DIR || path.join(PROJECT_ROOT, "data", "exames"),
   midiaDir = process.env.PULSO_MIDIA_DIR || path.join(PROJECT_ROOT, "data", "midia"),
 } = {}) {
+  assertPublicUrlConfig();
   const db = providedDb || (dbPath ? openDatabase(dbPath) : getDb());
   if (autoSeed) {
     // A clinica de exemplo sempre e criada; o login demo (senha publica) so no modo demo.
