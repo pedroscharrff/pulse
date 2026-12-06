@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 import { makeId, normalizePhoneDigits } from "./db.mjs";
 import { safeFetch } from "./net-guard.mjs";
 import { decryptJson, encryptJson } from "./secrets.mjs";
+import { useEncryptedFileAuthState } from "./whatsapp-auth.mjs";
 import { isProduction } from "./security.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -597,10 +598,9 @@ export function createWhatsAppService(db, { dataDir = process.env.PULSO_WHATSAPP
 
     try {
       const { mod, makeWASocket, pino, QRCode } = await loadBaileys();
-      const { DisconnectReason, useMultiFileAuthState, fetchLatestBaileysVersion, downloadMediaMessage } = mod;
+      const { DisconnectReason, fetchLatestBaileysVersion, downloadMediaMessage } = mod;
       const dir = authDir(clinicId);
-      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      const { state, saveCreds } = await useMultiFileAuthState(dir);
+      const { state, saveCreds } = await useEncryptedFileAuthState(dir, mod);
       let version;
       try {
         version = (await fetchLatestBaileysVersion()).version;

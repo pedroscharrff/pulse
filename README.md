@@ -259,6 +259,7 @@ data/                   Banco local, chaves e arquivos (nunca vai para o git)
 - **Não publique nem inclua `data/`, bancos SQLite, chaves, tokens ou sessões do WhatsApp em commits, pacotes ou prints.** Perder a chave local impede ler os segredos que já estavam cifrados.
 - A recepção nunca recebe dado clínico: o servidor corta o prontuário antes de responder, não só a tela.
 - Senhas com scrypt, sessão HttpOnly, proteção contra força bruta e CSRF, CORS fechado, webhooks que não alcançam a rede interna e chaves de API limitadas.
+- A sessão do WhatsApp por QR (`data/whatsapp/sessions`) é gravada cifrada com a mesma chave. Em produção, passe a chave por `PULSO_SECRET_KEY` (64 caracteres hex) em vez de deixá-la no arquivo dentro de `data/`: assim quem copia a pasta não leva junto a chave que abre os segredos.
 - O banco **não é criptografado inteiro** (só senhas, chaves e tokens são). Use disco criptografado no servidor (FileVault, BitLocker, LUKS ou o volume criptografado do seu provedor) e backup criptografado.
 
 ## LGPD, termos e privacidade
