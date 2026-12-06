@@ -39,6 +39,7 @@ import { createIpRateLimit, hardenInstallation } from "../server/auth.mjs";
 import express from "express";
 import { assertPublicUrlConfig, origemPublica } from "../server/security.mjs";
 import crypto from "node:crypto";
+import { appointmentWebhookBlock } from "../server/webhooks.mjs";
 
 let passed = 0;
 let failed = 0;
@@ -2777,6 +2778,21 @@ try {
       restaura("NODE_ENV", antes.env);
       restaura("PULSO_PUBLIC_URL", antes.url);
     }
+  });
+
+  await test("Webhook appointment.*: bloco padrão `appointment` com telefone, sem dado clínico, pelas 3 grafias de id", async () => {
+    const a = db.prepare("SELECT id, clinic_id FROM appointments WHERE patient_id IS NOT NULL AND service_id IS NOT NULL LIMIT 1").get();
+    assert.ok(a, "seed tem consulta com paciente");
+    for (const p of [{ appointment_id: a.id }, { appointmentId: a.id }, { id: a.id }]) {
+      const b = appointmentWebhookBlock(db, a.clinic_id, p);
+      assert.equal(b.id, a.id);
+      assert.ok(b.patient?.phone, "telefone do paciente");
+      assert.ok(b.starts_at && b.status && b.clinic_slug && b.professional?.name && b.service?.name);
+      const texto = JSON.stringify(b);
+      for (const k of ["chief_complaint", "allergies", "triage", "cpf", "notes"]) assert.ok(!texto.includes(k), `sem ${k}`);
+    }
+    assert.equal(appointmentWebhookBlock(db, "cli_outra", { appointment_id: a.id }), null, "não cruza clínica");
+    assert.equal(appointmentWebhookBlock(db, a.clinic_id, { foo: 1 }), null);
   });
 
 } finally {

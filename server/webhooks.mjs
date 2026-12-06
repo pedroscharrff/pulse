@@ -121,10 +121,55 @@ export async function deliverWebhook(db, webhook, event, payload, { timeoutMs = 
 }
 
 /**
+ * Bloco padrão `appointment` dos eventos appointment.*: cada rota montava o payload do seu jeito
+ * (snake/camel, às vezes sem telefone). Quem integra lê sempre daqui. Só dado administrativo:
+ * nunca queixa, triagem ou prontuário (LGPD).
+ */
+export function appointmentWebhookBlock(db, clinicId, payload) {
+  const id = payload?.appointment_id || payload?.appointmentId || payload?.id;
+  if (!id) return null;
+  const row = db
+    .prepare(`
+      SELECT a.id, a.status, a.starts_at, a.ends_at, a.confirmed_at, a.deposit_status,
+             a.patient_id, p.name AS patient_name, p.phone AS patient_phone,
+             a.professional_id, pr.name AS professional_name,
+             a.service_id, s.name AS service_name, c.slug AS clinic_slug
+      FROM appointments a
+      JOIN clinics c ON c.id = a.clinic_id
+      LEFT JOIN patients p ON p.id = a.patient_id
+      LEFT JOIN professionals pr ON pr.id = a.professional_id
+      LEFT JOIN services s ON s.id = a.service_id
+      WHERE a.id = ? AND a.clinic_id = ?
+    `)
+    .get(String(id), clinicId);
+  if (!row) return null;
+  return {
+    id: row.id,
+    status: row.status,
+    starts_at: row.starts_at,
+    ends_at: row.ends_at,
+    confirmed_at: row.confirmed_at || null,
+    deposit_status: row.deposit_status,
+    clinic_slug: row.clinic_slug,
+    patient: row.patient_id ? { id: row.patient_id, name: row.patient_name || "", phone: row.patient_phone || "" } : null,
+    professional: { id: row.professional_id, name: row.professional_name || "" },
+    service: row.service_id ? { id: row.service_id, name: row.service_name || "" } : null,
+  };
+}
+
+/**
  * Dispara todos os webhooks ativos da clinica inscritos no evento (assincrono, sem bloquear resposta).
  */
 export function dispatchWebhookEvent(db, clinicId, event, payload) {
   if (!db || !clinicId || !event) return Promise.resolve([]);
+  if (String(event).startsWith("appointment.") && payload && typeof payload === "object") {
+    try {
+      const appointment = appointmentWebhookBlock(db, clinicId, payload);
+      if (appointment) payload = { ...payload, appointment };
+    } catch {
+      // payload original segue sem o bloco padrão
+    }
+  }
   let hooks = [];
   try {
     hooks = db
