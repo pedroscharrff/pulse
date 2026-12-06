@@ -228,9 +228,13 @@ export const BookingDrawer: React.FC<BookingDrawerProps> = ({
   const bodyScrollRef = useRef<HTMLDivElement | null>(null);
   const todayStr = useMemo(() => getSaoPauloTodayStr(), [open]);
 
-  // Inicializa o wizard ao abrir a gaveta
+  // Inicializa o wizard ao abrir a gaveta. Só na transição fechada → aberta: depois de reservar,
+  // a página recarrega a clínica (services/professionals novos) e isso não pode apagar a tela do Pix.
+  const wasOpenRef = useRef(false);
   useEffect(() => {
-    if (!open) return;
+    const justOpened = open && !wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!justOpened) return;
 
     const validService =
       initialServiceId && services.some((s) => s.id === initialServiceId)
