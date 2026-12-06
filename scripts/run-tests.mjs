@@ -40,6 +40,7 @@ import express from "express";
 import { assertPublicUrlConfig, origemPublica } from "../server/security.mjs";
 import crypto from "node:crypto";
 import { appointmentWebhookBlock } from "../server/webhooks.mjs";
+import { useEncryptedFileAuthState } from "../server/whatsapp-auth.mjs";
 
 let passed = 0;
 let failed = 0;
@@ -2793,6 +2794,39 @@ try {
     }
     assert.equal(appointmentWebhookBlock(db, "cli_outra", { appointment_id: a.id }), null, "não cruza clínica");
     assert.equal(appointmentWebhookBlock(db, a.clinic_id, { foo: 1 }), null);
+  });
+
+  await test("Sessão do WhatsApp (Baileys): gravada cifrada, relida igual, sessão antiga em texto puro é recifrada", async () => {
+    const baileys = await import("@whiskeysockets/baileys");
+    const pasta = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-wa-auth-"));
+    try {
+      const { state, saveCreds } = await useEncryptedFileAuthState(pasta, baileys);
+      await saveCreds();
+      await state.keys.set({ "pre-key": { "1": { public: Buffer.from("chave-publica"), private: Buffer.from("segredo-do-numero") } } });
+      for (const arquivo of fs.readdirSync(pasta)) {
+        const bruto = fs.readFileSync(path.join(pasta, arquivo), "utf8");
+        assert.ok(bruto.startsWith("enc1:"), `${arquivo} cifrado`);
+        assert.ok(!bruto.includes("noiseKey") && !Buffer.from(bruto).includes(Buffer.from("segredo-do-numero").toString("base64")), `${arquivo} sem texto puro`);
+      }
+      const relida = await useEncryptedFileAuthState(pasta, baileys);
+      assert.deepEqual(JSON.stringify(relida.state.creds, baileys.BufferJSON.replacer), JSON.stringify(state.creds, baileys.BufferJSON.replacer));
+      const { 1: pk } = await relida.state.keys.get("pre-key", ["1"]);
+      assert.equal(Buffer.from(pk.private).toString(), "segredo-do-numero");
+
+      // Sessão criada antes desta versão (texto puro): abre e passa a ser cifrada.
+      const antigo = path.join(pasta, "pre-key-2.json");
+      fs.writeFileSync(antigo, JSON.stringify({ private: Buffer.from("legado") }, baileys.BufferJSON.replacer));
+      const { 2: legado } = await relida.state.keys.get("pre-key", ["2"]);
+      assert.equal(Buffer.from(legado.private).toString(), "legado");
+      assert.ok(fs.readFileSync(antigo, "utf8").startsWith("enc1:"), "recifrado ao ler");
+
+      // Arquivo adulterado: vira ausente (novo QR), nunca dado inválido.
+      fs.writeFileSync(antigo, "enc1:AAAA");
+      const { 2: adulterado } = await relida.state.keys.get("pre-key", ["2"]);
+      assert.equal(adulterado, null);
+    } finally {
+      fs.rmSync(pasta, { recursive: true, force: true });
+    }
   });
 
 } finally {
