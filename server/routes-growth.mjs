@@ -26,6 +26,7 @@ import {
 } from "./pix.mjs";
 import {
   addDaysToDateStr,
+  computeAvailableSlots,
   getSaoPauloTodayDateStr,
   isProfessionalSlotFree,
   toSaoPauloIso,
@@ -3071,8 +3072,20 @@ export function createPublicApiV1Router(db) {
     const todayStr = getSaoPauloTodayDateStr();
     const from = String(req.query.from || todayStr).slice(0, 10);
     const to = String(req.query.to || addDaysToDateStr(todayStr, 14)).slice(0, 10);
-    const conditions = ["a.clinic_id = ?", "a.starts_at >= ?", "a.starts_at <= ?"];
-    const params = [clinic.id, `${from}T00:00:00`, `${to}T23:59:59`];
+    // Conciliação: com updatedSince, devolve o que mudou desde então (qualquer
+    // data de consulta), em ordem de alteração. Quem perdeu um webhook acerta
+    // o estado por aqui.
+    const updatedSinceMs = req.query.updatedSince ? Date.parse(String(req.query.updatedSince)) : NaN;
+    if (req.query.updatedSince && Number.isNaN(updatedSinceMs)) {
+      return res.status(400).json({ error: "updatedSince inválido (use ISO-8601).", code: "INVALID_DATE" });
+    }
+    const bySince = !Number.isNaN(updatedSinceMs);
+    const conditions = bySince
+      ? ["a.clinic_id = ?", "a.updated_at > ?"]
+      : ["a.clinic_id = ?", "a.starts_at >= ?", "a.starts_at <= ?"];
+    const params = bySince
+      ? [clinic.id, new Date(updatedSinceMs).toISOString()]
+      : [clinic.id, `${from}T00:00:00`, `${to}T23:59:59`];
 
     if (req.query.status) {
       conditions.push("a.status = ?");
@@ -3091,13 +3104,13 @@ export function createPublicApiV1Router(db) {
         LEFT JOIN professionals pr ON pr.id = a.professional_id
         LEFT JOIN services s ON s.id = a.service_id
         WHERE ${conditions.join(" AND ")}
-        ORDER BY a.starts_at ASC
+        ORDER BY ${bySince ? "a.updated_at ASC LIMIT 500" : "a.starts_at ASC"}
       `)
       .all(...params);
 
     const baseOrigin = getBaseOrigin(req);
     return res.json({
-      period: { from, to },
+      period: bySince ? { updatedSince: new Date(updatedSinceMs).toISOString() } : { from, to },
       total: rows.length,
       appointments: rows.map((r) => ({
         id: r.id,
@@ -3107,6 +3120,7 @@ export function createPublicApiV1Router(db) {
         endsAt: r.ends_at,
         durationMin: r.duration_min,
         status: r.status,
+        updatedAt: r.updated_at,
         priceCents: r.price_cents,
         depositCents: r.deposit_cents,
         depositStatus: r.deposit_status,
@@ -3355,6 +3369,115 @@ export function createPublicApiV1Router(db) {
         depositPaidAt: updated.deposit_paid_at,
       },
     });
+  });
+
+  // Horários livres: o mesmo cálculo da página de agendamento da clínica.
+  router.get("/slots", requireRead, attachClinic, (req, res) => {
+    const clinic = req.clinic;
+    const dateParam = String(req.query.date || "").trim();
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(dateParam) ? dateParam : getSaoPauloTodayDateStr();
+    const serviceId = String(req.query.serviceId || "").trim();
+    let durationMin = Number(req.query.durationMin) || 45;
+    if (serviceId) {
+      const srv = db
+        .prepare("SELECT duration_min FROM services WHERE id = ? AND clinic_id = ? LIMIT 1")
+        .get(serviceId, clinic.id);
+      if (!srv) return res.status(404).json({ error: "Serviço não encontrado.", code: "SERVICE_NOT_FOUND" });
+      durationMin = srv.duration_min;
+    }
+    const result = computeAvailableSlots(db, clinic, {
+      date,
+      days: req.query.days ? Number(req.query.days) : 1,
+      durationMin,
+      professionalId: String(req.query.professionalId || "").trim() || null,
+    });
+    return res.json({ date, durationMin, ...result });
+  });
+
+  // Consulta da clínica da chave que ainda pode mudar (marcada ou confirmada).
+  function loadChangeableAppointment(req, res) {
+    const appt = db
+      .prepare("SELECT * FROM appointments WHERE id = ? AND clinic_id = ? LIMIT 1")
+      .get(req.params.id, req.clinic.id);
+    if (!appt) {
+      res.status(404).json({ error: "Consulta não encontrada.", code: "NOT_FOUND" });
+      return null;
+    }
+    if (!["scheduled", "confirmed"].includes(appt.status)) {
+      res.status(409).json({ error: `Consulta com status "${appt.status}" não pode ser alterada.`, code: "INVALID_STATUS" });
+      return null;
+    }
+    return appt;
+  }
+
+  const noteWith = (notes, line) => (notes ? `${notes}\n${line}` : line);
+
+  router.post("/appointments/:id/reschedule", requireWrite, attachClinic, (req, res) => {
+    const appt = loadChangeableAppointment(req, res);
+    if (!appt) return;
+    const startsAt = String(req.body?.startsAt || "").trim();
+    if (!startsAt) return res.status(400).json({ error: "Informe startsAt (ISO-8601).", code: "MISSING_SLOT" });
+    const prof = db
+      .prepare("SELECT * FROM professionals WHERE id = ? AND clinic_id = ? AND active = 1 LIMIT 1")
+      .get(String(req.body?.professionalId || appt.professional_id), req.clinic.id);
+    if (!prof) return res.status(404).json({ error: "Profissional não encontrado.", code: "PROFESSIONAL_NOT_FOUND" });
+
+    const check = isProfessionalSlotFree(db, req.clinic, prof, startsAt, appt.duration_min, {
+      excludeAppointmentId: appt.id,
+    });
+    if (!check.ok) return res.status(409).json({ error: check.reason, code: "SLOT_CONFLICT" });
+
+    const nowIso = new Date().toISOString();
+    db.prepare(`
+      UPDATE appointments
+      SET professional_id = ?, starts_at = ?, ends_at = ?, notes = ?, updated_at = ?
+      WHERE id = ? AND clinic_id = ?
+    `).run(
+      prof.id,
+      check.startsAt,
+      check.endsAt,
+      noteWith(appt.notes, `[${nowIso.slice(0, 16)}] Reagendado via API (${req.apiKey.name}) de ${appt.starts_at} para ${check.startsAt}.`),
+      nowIso,
+      appt.id,
+      req.clinic.id,
+    );
+
+    void dispatchWebhookEvent(db, req.clinic.id, "appointment.rescheduled", {
+      appointment_id: appt.id,
+      previous_starts_at: appt.starts_at,
+      starts_at: check.startsAt,
+      ends_at: check.endsAt,
+      source: "api_v1",
+    }).catch(() => {});
+
+    return res.json({
+      appointment: { id: appt.id, status: appt.status, startsAt: check.startsAt, endsAt: check.endsAt, professionalId: prof.id },
+    });
+  });
+
+  router.post("/appointments/:id/cancel", requireWrite, attachClinic, (req, res) => {
+    const appt = loadChangeableAppointment(req, res);
+    if (!appt) return;
+    const reason = String(req.body?.reason || "").trim().slice(0, 300);
+    const nowIso = new Date().toISOString();
+    db.prepare(`
+      UPDATE appointments SET status = 'cancelled', notes = ?, updated_at = ?
+      WHERE id = ? AND clinic_id = ?
+    `).run(
+      noteWith(appt.notes, `[${nowIso.slice(0, 16)}] Cancelado via API (${req.apiKey.name})${reason ? `: ${reason}` : "."}`),
+      nowIso,
+      appt.id,
+      req.clinic.id,
+    );
+
+    void dispatchWebhookEvent(db, req.clinic.id, "appointment.cancelled", {
+      appointment_id: appt.id,
+      starts_at: appt.starts_at,
+      reason,
+      source: "api_v1",
+    }).catch(() => {});
+
+    return res.json({ appointment: { id: appt.id, status: "cancelled" } });
   });
 
   router.get("/recovery", requireRead, attachClinic, (req, res) => {

@@ -73,6 +73,11 @@ pulso/
 - **Modo Agência:** `GET/POST /agency/clinics`, `POST /agency/clinics/clone`, `DELETE /agency/clinics/:id`.
 - **Chaves API & Webhooks:** CRUD em `/api-keys` e `/webhooks`, `POST /webhooks/:id/test`, `GET /webhooks/logs`, `GET /webhooks/:id/logs`.
 - **API Externa v1 (`/api/v1/*`, autenticada por chave `pls_...`):** `GET /clinic`, `GET/POST /patients`, `GET/POST /appointments`, `POST /appointments/:id/confirm`, `GET /recovery`, `GET /finance/summary`, `POST /pix/charge`.
+  - `GET /slots?date=AAAA-MM-DD&days=1..14&serviceId=&professionalId=&durationMin=`: horários livres, com o mesmo cálculo da página de agendamento (expediente, almoço e conflitos).
+  - `POST /appointments/:id/reschedule` `{ startsAt, professionalId? }`: remarca. Devolve `409 SLOT_CONFLICT` se o horário estiver ocupado. Dispara `appointment.rescheduled`.
+  - `POST /appointments/:id/cancel` `{ reason? }`: cancela. Dispara `appointment.cancelled`.
+  - Remarcar e cancelar só valem para consulta `scheduled` ou `confirmed`; nos outros status a resposta é `409 INVALID_STATUS`. Os dois pedem escopo `write` e registram a chave usada nas observações da consulta.
+  - `GET /appointments?updatedSince=ISO-8601`: conciliação. Devolve o que mudou desde o horário informado, em ordem de alteração e até 500 por vez, com `updatedAt` para paginar. Serve para quem perdeu um webhook.
 
 ### API SUS / DATASUS (`server/routes-sus.mjs`, montada em `/api/sus`)
 - `GET /status` · `GET /packages` · `POST /sync`

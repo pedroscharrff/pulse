@@ -40,6 +40,7 @@ import express from "express";
 import { assertPublicUrlConfig, origemPublica } from "../server/security.mjs";
 import crypto from "node:crypto";
 import { appointmentWebhookBlock } from "../server/webhooks.mjs";
+import { addDaysToDateStr, getSaoPauloTodayDateStr } from "../server/routes-public.mjs";
 import { useEncryptedFileAuthState } from "../server/whatsapp-auth.mjs";
 
 let passed = 0;
@@ -571,6 +572,69 @@ try {
       headers: { Authorization: `Bearer ${apiKeySecret}` },
     });
     assert.equal(v1Fin.status, 200);
+  });
+
+  await test("API v1 agenda: horários livres, agenda, remarca, cancela, conciliação por updatedSince e escopo/clínica", async () => {
+    const criar = async (scopes) => {
+      const r = await httpJson("/api/admin/api-keys", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Cookie: adminCookie, "X-Clinic-Id": clinicA.id },
+        body: JSON.stringify({ name: `Agenda ${scopes.join("+")}`, scopes }),
+      });
+      assert.equal(r.status, 201, JSON.stringify(r.json));
+      return r.json.apiKey;
+    };
+    const chave = await criar(["read", "write"]);
+    const leitura = await criar(["read"]);
+    const api = (caminho, { metodo = "GET", corpo, k = chave } = {}) =>
+      httpJson(`/api/v1${caminho}`, {
+        method: metodo,
+        headers: { Authorization: `Bearer ${k}`, "Content-Type": "application/json" },
+        body: corpo ? JSON.stringify(corpo) : undefined,
+      });
+
+    const livres = await api(`/slots?date=${addDaysToDateStr(getSaoPauloTodayDateStr(), 1)}&days=14`);
+    assert.equal(livres.status, 200, JSON.stringify(livres.json));
+    const prof = livres.json.slots[0]?.professionalIds[0];
+    const doProf = livres.json.slots.filter((x) => x.professionalIds.includes(prof));
+    assert.ok(doProf.length >= 3, "há horários livres");
+    const [s1, s2, s3] = [doProf[0], doProf[doProf.length - 1], doProf[Math.floor(doProf.length / 2)]];
+    assert.equal((await api("/slots?serviceId=srv_inexistente")).status, 404);
+
+    const nova = await api("/appointments", { metodo: "POST", corpo: { startsAt: s1.startsAt, professionalId: prof, patientName: "Paciente API Agenda", patientPhone: "11977776666" } });
+    assert.equal(nova.status, 201, JSON.stringify(nova.json));
+    const id = nova.json.appointment.id;
+    const depois = await api(`/slots?date=${s1.date}&professionalId=${prof}&durationMin=${livres.json.durationMin}`);
+    assert.ok(!depois.json.slots.some((x) => x.startsAt === s1.startsAt), "horário ocupado sai da lista");
+
+    const outra = await api("/appointments", { metodo: "POST", corpo: { startsAt: s3.startsAt, professionalId: prof, patientName: "Outro Paciente API", patientPhone: "11977775555" } });
+    assert.equal(outra.status, 201, JSON.stringify(outra.json));
+    const conflito = await api(`/appointments/${id}/reschedule`, { metodo: "POST", corpo: { startsAt: s3.startsAt } });
+    assert.equal(conflito.status, 409);
+    assert.equal(conflito.json.code, "SLOT_CONFLICT");
+
+    const remarcada = await api(`/appointments/${id}/reschedule`, { metodo: "POST", corpo: { startsAt: s2.startsAt } });
+    assert.equal(remarcada.status, 200, JSON.stringify(remarcada.json));
+    assert.equal(remarcada.json.appointment.startsAt, s2.startsAt);
+
+    assert.equal((await api(`/appointments/${id}/cancel`, { metodo: "POST", corpo: {}, k: leitura })).status, 403, "chave só de leitura não cancela");
+    const marco = new Date(Date.now() - 1000).toISOString();
+    const cancelada = await api(`/appointments/${id}/cancel`, { metodo: "POST", corpo: { reason: "Paciente pediu pelo WhatsApp" } });
+    assert.equal(cancelada.status, 200, JSON.stringify(cancelada.json));
+    assert.equal(cancelada.json.appointment.status, "cancelled");
+    const deNovo = await api(`/appointments/${id}/cancel`, { metodo: "POST", corpo: {} });
+    assert.equal(deNovo.status, 409);
+    assert.equal(deNovo.json.code, "INVALID_STATUS");
+    assert.equal((await api(`/appointments/${id}/reschedule`, { metodo: "POST", corpo: { startsAt: s1.startsAt } })).status, 409);
+
+    const mudou = await api(`/appointments?updatedSince=${encodeURIComponent(marco)}`);
+    assert.equal(mudou.status, 200);
+    const linha = mudou.json.appointments.find((a) => a.id === id);
+    assert.ok(linha && linha.status === "cancelled" && linha.updatedAt, "conciliação traz a cancelada");
+    assert.equal((await api("/appointments?updatedSince=ontem")).status, 400);
+
+    const daOutra = db.prepare("SELECT id FROM appointments WHERE clinic_id <> ? AND status IN ('scheduled','confirmed') LIMIT 1").get(clinicA.id);
+    if (daOutra) assert.equal((await api(`/appointments/${daOutra.id}/cancel`, { metodo: "POST", corpo: {} })).status, 404, "não mexe em outra clínica");
   });
 
   // ======================================================================
