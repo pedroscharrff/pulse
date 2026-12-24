@@ -312,7 +312,7 @@ export const ConfirmPage: React.FC<ConfirmPageProps> = ({ token }) => {
         text: res.message || "Horário reagendado e confirmado automaticamente na agenda.",
       });
     } catch (err) {
-      if (err instanceof ApiError && err.status === 409) {
+      if (err instanceof ApiError && err.code === "SLOT_CONFLICT") {
         setFeedback({
           tone: "warn",
           text: "Outro paciente acabou de reservar este horário. Atualizamos os horários livres abaixo.",

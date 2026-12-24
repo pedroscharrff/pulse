@@ -660,7 +660,14 @@ export function extractBdsiaPackage(exePath) {
   // Fatia somente o payload 7z embutido; NUNCA executa o binario .exe
   fs.writeFileSync(archivePath, buf.subarray(sigOffset));
 
-  const tarBin = process.platform === "win32" ? "tar.exe" : "tar";
+  // 7z só abre com o bsdtar (libarchive). É o tar do macOS e do Windows (caminho completo: no Git Bash
+  // o "tar.exe" do PATH é o GNU). No Linux o tar é outro (GNU/BusyBox): precisa do libarchive-tools.
+  const tarBin =
+    process.platform === "win32"
+      ? path.join(process.env.SystemRoot || "C:\\Windows", "System32", "tar.exe")
+      : process.platform === "linux"
+        ? "bsdtar"
+        : "tar";
   try {
     execFileSync(tarBin, ["-xf", archivePath, "-C", extractDir], {
       stdio: "pipe",
@@ -668,6 +675,9 @@ export function extractBdsiaPackage(exePath) {
     });
   } catch (err) {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
+    if (err.code === "ENOENT") {
+      throw new Error(`Falta o programa ${tarBin} neste servidor. Instale o pacote libarchive-tools e tente de novo.`);
+    }
     throw new Error(`Falha ao extrair payload 7z com ${tarBin}: ${err.message}`);
   }
 

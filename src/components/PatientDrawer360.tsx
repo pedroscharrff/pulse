@@ -78,6 +78,7 @@ interface PatientDetailPayload {
   notes?: Array<{
     id: string;
     createdAt: string;
+    amendsNoteId?: string | null;
     professionalName?: string;
     professionalRole?: string;
     professionalRegistry?: string;
@@ -151,6 +152,9 @@ export const PatientDrawer360: React.FC<{
   const canPlans = canMoney || accesses.includes("profissional");
   const canProblems = isGestao || accesses.includes("profissional");
   const myProfessionalId = context?.clinics?.find((c) => c.id === context?.clinic?.id)?.professionalId || "";
+  // Quem assina a evolução: a própria pessoa. Gestão sem cadastro de profissional só assina pelo único da clínica.
+  const signerId =
+    myProfessionalId || (isGestao && context?.professionals?.length === 1 ? context.professionals[0].id : "");
   const [data, setData] = useState<PatientDetailPayload | null>(null);
   const [loading, setLoading] = useState(false);
   const [tab, setTab] = useState<DrawerTab>("resumo");
@@ -181,13 +185,16 @@ export const PatientDrawer360: React.FC<{
 
   // Prontuário SOAP + CID-10 + SIGTAP
   const [soap, setSoap] = useState({
-    type: "evolucao",
     professionalId: "",
     subjective: "",
     objective: "",
     assessment: "",
     plan: "",
   });
+  // Adendo: a próxima evolução corrige ou completa esta (a original não muda).
+  const [adendoDe, setAdendoDe] = useState<NonNullable<PatientDetailPayload["notes"]>[number] | null>(null);
+  const noteFormRef = useRef<HTMLFormElement>(null);
+  useEffect(() => setAdendoDe(null), [patientId]);
   // Assistente de IA do atendimento: lê o rascunho e põe texto num campo do SOAP.
   const soapRef = useRef(soap);
   soapRef.current = soap;
@@ -259,8 +266,8 @@ export const PatientDrawer360: React.FC<{
         estimatedValueReais: p.estimatedValueCents ? (p.estimatedValueCents / 100).toFixed(2) : "",
         notes: p.notes || "",
       });
-      if (!soap.professionalId && (myProfessionalId || context?.professionals?.[0]?.id)) {
-        setSoap((prev) => ({ ...prev, professionalId: myProfessionalId || context!.professionals[0].id }));
+      if (!soap.professionalId && signerId) {
+        setSoap((prev) => ({ ...prev, professionalId: signerId }));
       }
     } catch (err) {
       setFeedback({
@@ -277,9 +284,13 @@ export const PatientDrawer360: React.FC<{
       setTab(canSeeClinical(accesses) ? (atendimento ? "prontuario" : "folha") : "resumo");
       setDesfecho((d) => ({ ...d, open: false, tipo: "liberar", recado: "", encaminhamento: "" }));
       setFeedback(null);
-      loadPatient();
     }
-  }, [patientId, loadPatient]);
+    // Só ao trocar de paciente: salvar recarrega o contexto, e isso não pode tirar a pessoa da aba.
+  }, [patientId]);
+
+  useEffect(() => {
+    void loadPatient();
+  }, [loadPatient]);
 
   // Autocomplete CID-10 real (15.615 códigos)
   useEffect(() => {
@@ -447,8 +458,8 @@ export const PatientDrawer360: React.FC<{
         .filter((r) => r.drug.trim())
         .map((r) => ({ medication: r.drug.trim(), dosage: r.dosage, instructions: r.instructions }));
       await api.admin.addClinicalNote(patient.id, {
-        type: soap.type,
-        professionalId: soap.professionalId || context?.professionals?.[0]?.id,
+        professionalId: soap.professionalId || signerId || undefined,
+        amendsNoteId: adendoDe?.id,
         subjective: soap.subjective,
         objective: soap.objective,
         assessment: soap.assessment,
@@ -467,7 +478,8 @@ export const PatientDrawer360: React.FC<{
       setSigtapQuery("");
       setRxItems([{ drug: "", dosage: "", instructions: "" }]);
       setBodyMarks([]);
-      setFeedback({ kind: "ok", msg: "Evolução registrada no prontuário." });
+      setAdendoDe(null);
+      setFeedback({ kind: "ok", msg: adendoDe ? "Adendo registrado no prontuário." : "Evolução registrada no prontuário." });
       await loadPatient();
       onChanged();
     } catch (err) {
@@ -893,12 +905,23 @@ export const PatientDrawer360: React.FC<{
                       </div>
                       {patient && <ProblemasPanel patientId={patient.id} canEdit={canProblems} refreshKey={data?.notes?.length || 0} />}
                     </section>
-                    <form onSubmit={handleAddNote} className="p360-section">
+                    <form ref={noteFormRef} onSubmit={handleAddNote} className="p360-section">
                       <div className="p360-section-head">
-                        <h3 className="p360-section-title">Nova evolução</h3>
-                        <button type="submit" className="btn btn-primary btn-sm">
-                          <Plus size={14} /> Registrar evolução
-                        </button>
+                        <h3 className="p360-section-title">
+                          {adendoDe
+                            ? `Adendo à evolução de ${formatDateBr(adendoDe.createdAt)} · ${adendoDe.professionalName || "Profissional"}`
+                            : "Nova evolução"}
+                        </h3>
+                        <div className="p360-inline-actions">
+                          {adendoDe && (
+                            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setAdendoDe(null)}>
+                              Cancelar adendo
+                            </button>
+                          )}
+                          <button type="submit" className="btn btn-primary btn-sm">
+                            <Plus size={14} /> {adendoDe ? "Registrar adendo" : "Registrar evolução"}
+                          </button>
+                        </div>
                       </div>
 
                       <div className="p360-bodymap">
@@ -1133,6 +1156,17 @@ export const PatientDrawer360: React.FC<{
                                 <button
                                   type="button"
                                   className="btn btn-secondary btn-sm"
+                                  title="Corrigir ou completar sem alterar o registro original"
+                                  onClick={() => {
+                                    setAdendoDe(n);
+                                    noteFormRef.current?.scrollIntoView({ block: "start" });
+                                  }}
+                                >
+                                  Adendo
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
                                   onClick={() => setPrintDoc({ kind: "relatorio", note: n })}
                                 >
                                   <Printer size={13} /> Relatório
@@ -1160,8 +1194,14 @@ export const PatientDrawer360: React.FC<{
                                 </button>
                               </div>
                             </div>
-                            {(n.cidCode || n.sigtapCode) && (
+                            {(n.cidCode || n.sigtapCode || n.amendsNoteId) && (
                               <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 6 }}>
+                                {n.amendsNoteId && (
+                                  <span className="badge badge-warn">
+                                    Adendo à evolução de{" "}
+                                    {formatDateBr((data?.notes || []).find((o) => o.id === n.amendsNoteId)?.createdAt || "")}
+                                  </span>
+                                )}
                                 {n.cidCode && (
                                   <span className="badge badge-info mono">
                                     CID {n.cidCode} {n.cidLabel ? `· ${n.cidLabel}` : ""}

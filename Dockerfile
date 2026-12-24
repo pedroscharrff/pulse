@@ -27,6 +27,8 @@ ENV NODE_ENV=production
 ENV PORT=4320
 # Dentro do container precisa escutar em todas as interfaces, senao o -p 4320:4320 nao alcanca.
 ENV HOST=0.0.0.0
+# bsdtar: abre o pacote 7z do DATASUS (o tar do Alpine não lê 7z).
+RUN apk add --no-cache libarchive-tools
 COPY --from=builder /app/package*.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=builder /app/server ./server

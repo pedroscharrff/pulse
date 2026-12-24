@@ -391,7 +391,7 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ ctx, onRefreshGlobal, 
 
   const loadPatientsForPicker = useCallback(async () => {
     try {
-      const res = (await api.admin.listPatients({ limit: 80 })) as {
+      const res = (await api.admin.listPatients()) as {
         patients?: PatientBriefItem[];
       };
       setPatientsCache(Array.isArray(res.patients) ? res.patients : []);

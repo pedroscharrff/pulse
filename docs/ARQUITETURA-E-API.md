@@ -60,17 +60,17 @@ pulso/
 
 ### API Admin (`server/routes-admin.mjs`, montada em `/api/admin`)
 - `GET /context` · `GET /overview` — contexto da clínica ativa e métricas do Raio-X do Dia.
-- `GET/POST /appointments` · `GET/PATCH/DELETE /appointments/:id` — gestão completa da agenda e bloqueios.
+- `GET/POST /appointments` · `GET/PATCH/DELETE /appointments/:id` — gestão completa da agenda e bloqueios. O `DELETE` apaga bloqueio; consulta é só cancelada, nunca apagada.
 - `POST /appointments/:id/{status, checkin, call-tv, confirm-deposit}` — transições da Sala de Espera, chamada na TV e baixa de Pix.
 - `GET/POST /patients` · `GET/PATCH/DELETE /patients/:id` · `POST /patients/:id/stage` — CRM Kanban e Ficha 360°.
-- `POST /patients/:id/notes` · `PATCH/DELETE /patients/:id/notes/:noteId` — evoluções SOAP do prontuário.
+- `POST /patients/:id/notes` — evoluções SOAP do prontuário. Não se editam nem se apagam (405 `NOTE_IMMUTABLE`): a correção é um adendo, com `amendsNoteId`.
 - `GET /proposals` · `POST /patients/:id/proposals` · `PATCH /proposals/:id` — propostas comerciais.
 
 ### API Growth, Estúdio, Agência & API v1 (`server/routes-growth.mjs`)
 - **Radar:** `GET /recovery`, `POST /recovery/actions`, `PATCH /recovery/actions/:id`.
 - **Financeiro:** `GET /finance/summary`, `GET/POST /finance/transactions`, `POST /finance/pix-charge`, `POST /finance/transactions/:id/pay`, `PATCH/DELETE /finance/transactions/:id`.
 - **Estúdio do Site:** `GET /studio`, `PUT/PATCH /studio/clinic`, `PUT /studio/{hours, testimonials, faqs}`, CRUD em `/studio/services` e `/studio/professionals`.
-- **Modo Agência:** `GET/POST /agency/clinics`, `POST /agency/clinics/clone`, `DELETE /agency/clinics/:id`.
+- **Modo Agência:** `GET/POST /agency/clinics`, `POST /agency/clinics/clone`, `DELETE /agency/clinics/:id` (409 `CLINIC_HAS_RECORDS` se houver prontuário de paciente).
 - **Chaves API & Webhooks:** CRUD em `/api-keys` e `/webhooks`, `POST /webhooks/:id/test`, `GET /webhooks/logs`, `GET /webhooks/:id/logs`.
 - **API Externa v1 (`/api/v1/*`, autenticada por chave `pls_...`):** `GET /clinic`, `GET/POST /patients`, `GET/POST /appointments`, `POST /appointments/:id/confirm`, `GET /recovery`, `GET /finance/summary`, `POST /pix/charge`.
 

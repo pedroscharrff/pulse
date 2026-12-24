@@ -64,6 +64,7 @@ export const AdminAgency: React.FC<{
   const [newKeyPlain, setNewKeyPlain] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState("");
+  const [erro, setErro] = useState("");
 
   // Clonador de clínica-demo em 15s
   const [cloneName, setCloneName] = useState("");
@@ -116,6 +117,20 @@ export const AdminAgency: React.FC<{
       );
     } finally {
       setCloneBusy(false);
+    }
+  };
+
+  const handleDeleteClinic = async (c: AgencyClinic) => {
+    if (!window.confirm(`Excluir "${c.name}"? Agenda, pacientes, conversas e financeiro dela são apagados para sempre.`)) return;
+    setFeedback("");
+    setErro("");
+    try {
+      await api.growth.deleteAgencyClinic(c.id);
+      await loadAll();
+      onRefreshContext?.();
+      setFeedback(`Clínica "${c.name}" excluída.`);
+    } catch (err) {
+      setErro(err instanceof Error ? err.message : "Não foi possível excluir a clínica.");
     }
   };
 
@@ -180,6 +195,7 @@ export const AdminAgency: React.FC<{
       </div>
 
       {feedback && <div className="p360-feedback-ok">{feedback}</div>}
+      {erro && <div className="p360-feedback-err" role="alert">{erro}</div>}
 
       <div className="seg-tabs" role="tablist">
         <button
@@ -300,11 +316,7 @@ export const AdminAgency: React.FC<{
                       <button
                         type="button"
                         className="pulso-icon-btn"
-                        onClick={async () => {
-                          await api.growth.deleteAgencyClinic(c.id);
-                          await loadAll();
-                          onRefreshContext?.();
-                        }}
+                        onClick={() => void handleDeleteClinic(c)}
                         aria-label="Excluir clínica"
                       >
                         <Trash2 size={14} />

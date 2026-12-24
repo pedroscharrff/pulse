@@ -134,6 +134,7 @@ A chave Pix da clínica é cadastrada pela gestão em **Estúdio do Site**. Sem 
 
 - Node.js 22.13 ou superior (recomendado: a versão LTS).
 - npm (vem junto com o Node).
+- No Linux sem Docker, o pacote `libarchive-tools` (`sudo apt install libarchive-tools`), para importar a base do SUS. Na imagem Docker já vem.
 - Para WhatsApp, IA e outras integrações, as contas e chaves de cada serviço, configuradas dentro do Pulso.
 
 ## Instalação e execução
