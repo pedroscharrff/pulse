@@ -1855,6 +1855,7 @@ export function createAdminRouter(db) {
 
   /**
    * DELETE /api/admin/appointments/:id
+   * Bloqueio de horário é apagado. Consulta só é cancelada: guarda a escuta da enfermagem e o desfecho.
    */
   router.delete("/appointments/:id", (req, res) => {
     const clinic = req.clinic;
@@ -1865,8 +1866,7 @@ export function createAdminRouter(db) {
       return res.status(404).json({ error: "Agendamento nao encontrado.", code: "NOT_FOUND" });
     }
 
-    const hard = req.query.hard === "1" || req.query.hard === "true" || current.kind === "block";
-    if (hard) {
+    if (current.kind === "block") {
       db.prepare("DELETE FROM appointments WHERE id = ? AND clinic_id = ?").run(current.id, clinic.id);
       return res.json({ ok: true, deleted: true, id: current.id });
     }

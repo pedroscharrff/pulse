@@ -60,7 +60,7 @@ pulso/
 
 ### API Admin (`server/routes-admin.mjs`, montada em `/api/admin`)
 - `GET /context` · `GET /overview` — contexto da clínica ativa e métricas do Raio-X do Dia.
-- `GET/POST /appointments` · `GET/PATCH/DELETE /appointments/:id` — gestão completa da agenda e bloqueios.
+- `GET/POST /appointments` · `GET/PATCH/DELETE /appointments/:id` — gestão completa da agenda e bloqueios. O `DELETE` apaga bloqueio; consulta é só cancelada, nunca apagada.
 - `POST /appointments/:id/{status, checkin, call-tv, confirm-deposit}` — transições da Sala de Espera, chamada na TV e baixa de Pix.
 - `GET/POST /patients` · `GET/PATCH/DELETE /patients/:id` · `POST /patients/:id/stage` — CRM Kanban e Ficha 360°.
 - `POST /patients/:id/notes` — evoluções SOAP do prontuário. Não se editam nem se apagam (405 `NOTE_IMMUTABLE`): a correção é um adendo, com `amendsNoteId`.

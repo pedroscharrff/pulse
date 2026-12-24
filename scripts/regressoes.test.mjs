@@ -231,6 +231,29 @@ test("Site: a clínica de exemplo sai da raiz e da lista quando existe uma de ve
   if (raiz.text.includes('id="root"')) assert.match(raiz.text, /<title>Clínica Real/); // só com a interface compilada
 });
 
+test("Agenda: consulta nunca é apagada, nem com hard=1; bloqueio de horário é", async () => {
+  const modelo = db.prepare("SELECT professional_id FROM appointments WHERE clinic_id = 'cli_helena' LIMIT 1").get();
+  const criar = (id, kind, status, paciente) =>
+    db.prepare(`
+      INSERT INTO appointments (id, clinic_id, patient_id, professional_id, kind, title, starts_at, ends_at, status, escuta_json, desfecho_json, created_at, updated_at)
+      VALUES (?, 'cli_helena', ?, ?, ?, 'Teste', '2020-01-06T10:00:00-03:00', '2020-01-06T10:30:00-03:00', ?, ?, ?, '2020-01-01', '2020-01-01')
+    `).run(id, paciente, modelo.professional_id, kind, status, paciente ? '{"pa":"158/96"}' : "{}", paciente ? '{"tipo":"retorno"}' : "{}");
+  novoPaciente("pat_hard", "Paciente Atendido");
+  criar("apt_hard_consulta", "consultation", "completed", "pat_hard");
+  criar("apt_hard_bloqueio", "block", "blocked", null);
+
+  for (const hard of ["1", "true"]) {
+    const r = await call("DELETE", `/api/admin/appointments/apt_hard_consulta?hard=${hard}`, { as: "gestao" });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.cancelled, true);
+    assert.deepEqual({ ...db.prepare("SELECT escuta_json, desfecho_json FROM appointments WHERE id = 'apt_hard_consulta'").get() },
+      { escuta_json: '{"pa":"158/96"}', desfecho_json: '{"tipo":"retorno"}' }, "escuta e desfecho continuam guardados");
+  }
+  const bloqueio = await call("DELETE", "/api/admin/appointments/apt_hard_bloqueio", { as: "gestao" });
+  assert.equal(bloqueio.json.deleted, true);
+  assert.equal(db.prepare("SELECT 1 FROM appointments WHERE id = 'apt_hard_bloqueio'").get(), undefined);
+});
+
 test("Excluir clínica: com prontuário de paciente não apaga; contato, demonstração e exemplo sem uso real, sim", async () => {
   const criar = async (body) => (await call("POST", "/api/admin/agency/clinics", { as: "gestao", body })).json.clinic.id;
   const excluir = (id) => call("DELETE", `/api/admin/agency/clinics/${id}`, { as: "gestao" });
