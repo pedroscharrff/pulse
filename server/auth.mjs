@@ -220,10 +220,21 @@ export function listClinicsForUser(db, userId) {
     }));
 }
 
-function pickDefaultClinicId(db, user, clinics) {
-  const preferred = user?.defaultClinicId || user?.default_clinic_id;
-  if (preferred && clinics.some((c) => c.id === preferred)) return preferred;
-  return clinics[0]?.id || null;
+/**
+ * Clínica que abre quando a pessoa ainda não escolheu neste aparelho: a padrão dela.
+ * A de exemplo (padrão de quem fez a instalação) dá lugar à primeira clínica de verdade.
+ */
+function pickDefaultClinic(db, user) {
+  const preferred = user?.defaultClinicId || "";
+  return db
+    .prepare(`
+      SELECT c.* FROM clinics c
+      JOIN clinic_members m ON m.clinic_id = c.id AND m.user_id = ?
+      ORDER BY (c.id = ? AND c.exemplo = 0) DESC, (c.exemplo = 0 AND c.is_demo = 0) DESC,
+               c.id = ? DESC, c.is_demo ASC, c.created_at ASC
+      LIMIT 1
+    `)
+    .get(user?.id, preferred, preferred);
 }
 
 /**
@@ -250,22 +261,7 @@ export function resolveClinicForUser(db, req) {
     return { clinic: found };
   }
 
-  const fallback =
-    (req.user?.defaultClinicId &&
-      db
-        .prepare(`
-          SELECT c.* FROM clinics c
-          JOIN clinic_members m ON m.clinic_id = c.id AND m.user_id = ?
-          WHERE c.id = ? LIMIT 1
-        `)
-        .get(userId, req.user.defaultClinicId)) ||
-    db
-      .prepare(`
-        SELECT c.* FROM clinics c
-        JOIN clinic_members m ON m.clinic_id = c.id AND m.user_id = ?
-        ORDER BY c.is_demo DESC, c.created_at ASC LIMIT 1
-      `)
-      .get(userId);
+  const fallback = pickDefaultClinic(db, req.user);
   return fallback ? { clinic: fallback } : { error: 404 };
 }
 
@@ -733,7 +729,7 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
       authenticated: true,
       user,
       clinics,
-      activeClinicId: pickDefaultClinicId(db, user, clinics),
+      activeClinicId: pickDefaultClinic(db, user)?.id || null,
     };
   }
 
@@ -748,7 +744,7 @@ export function createAuthRouter(db, { rateLimiter = createRateLimiter() } = {})
       authenticated: true,
       user: session.user,
       clinics,
-      activeClinicId: pickDefaultClinicId(db, session.user, clinics),
+      activeClinicId: pickDefaultClinic(db, session.user)?.id || null,
       ...meta,
     });
   });

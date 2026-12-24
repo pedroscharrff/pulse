@@ -11,6 +11,7 @@ import {
   makeToken,
   normalizePhoneDigits,
   safeJsonParse,
+  TEM_PRONTUARIO,
 } from "./db.mjs";
 import { generatePixQr } from "./pix.mjs";
 import {
@@ -2771,20 +2772,7 @@ export function createAdminRouter(db) {
     if (!current) {
       return res.status(404).json({ error: "Paciente nao encontrado.", code: "NOT_FOUND" });
     }
-    const conta = (sql) => {
-      try {
-        return db.prepare(sql).get(current.id).n;
-      } catch {
-        return 0;
-      }
-    };
-    const temProntuario =
-      conta("SELECT COUNT(*) AS n FROM clinical_notes WHERE patient_id = ?") +
-        conta("SELECT COUNT(*) AS n FROM exames WHERE patient_id = ?") +
-        conta("SELECT COUNT(*) AS n FROM anexos WHERE patient_id = ?") +
-        conta("SELECT COUNT(*) AS n FROM patient_problems WHERE patient_id = ?") +
-        conta("SELECT COUNT(*) AS n FROM appointments WHERE patient_id = ? AND (status IN ('completed', 'in_progress', 'waiting') OR checked_in_at IS NOT NULL)") >
-      0;
+    const temProntuario = db.prepare(`SELECT 1 FROM patients p WHERE p.id = ? AND ${TEM_PRONTUARIO}`).get(current.id);
     const now = new Date().toISOString();
     if (temProntuario) {
       db.prepare(`

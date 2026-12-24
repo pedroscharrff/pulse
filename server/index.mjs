@@ -184,7 +184,7 @@ export function createApp({
       app.get(/^\/(?!api\/).*/, (req, res) => {
         const m = req.path.match(/^\/(?:c\/([^/]+)\/?)?$/);
         if (!m) return res.sendFile(indexHtml);
-        const clinic = findClinicBySlugOrDefault(db, m[1] && decodeURIComponent(m[1]));
+        const clinic = findClinicBySlugOrDefault(db, m[1]); // slug só tem a-z, 0-9 e hífen: nada a decodificar
         if (!clinic) return res.sendFile(indexHtml);
         const lugar = [clinic.city, clinic.state].filter(Boolean).join("/");
         const titulo = esc(lugar ? `${clinic.name} · ${lugar}` : clinic.name);

@@ -76,6 +76,15 @@ const ADMIN_SECTIONS: Record<string, AdminSection> = {
   "meu-perfil": "perfil",
 };
 
+/** Endereço malformado (ex.: %E0 solto) segue como veio: a página avisa que não achou, em vez de quebrar. */
+function decode(part: string): string {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    return part;
+  }
+}
+
 export function parseRoute(pathname: string): AppRoute {
   const clean = (pathname || "/").replace(/\/+$/, "") || "/";
   const parts = clean.split("/").filter(Boolean);
@@ -87,23 +96,23 @@ export function parseRoute(pathname: string): AppRoute {
   const [first, second] = parts;
 
   if (first === "c" && second) {
-    return { kind: "landing", slug: decodeURIComponent(second) };
+    return { kind: "landing", slug: decode(second) };
   }
   if (first === "confirmar" && second) {
-    return { kind: "confirm", token: decodeURIComponent(second) };
+    return { kind: "confirm", token: decode(second) };
   }
   if (first === "triagem" && second) {
-    return { kind: "triage", token: decodeURIComponent(second) };
+    return { kind: "triage", token: decode(second) };
   }
   if (first === "p" && second) {
-    return { kind: "proposal", token: decodeURIComponent(second) };
+    return { kind: "proposal", token: decode(second) };
   }
   if (first === "tv" && second) {
-    return { kind: "tv", slug: decodeURIComponent(second) };
+    return { kind: "tv", slug: decode(second) };
   }
   if (first === "admin") {
     const mapped = ADMIN_SECTIONS[(second || "").toLowerCase()] || "dashboard";
-    const third = parts[2] ? decodeURIComponent(parts[2]) : undefined;
+    const third = parts[2] ? decode(parts[2]) : undefined;
     return third ? { kind: "admin", section: mapped, id: third } : { kind: "admin", section: mapped };
   }
 

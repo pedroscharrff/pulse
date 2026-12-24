@@ -17,6 +17,7 @@ import {
   makeToken,
   normalizePhoneDigits,
   safeJsonParse,
+  TEM_PRONTUARIO,
 } from "./db.mjs";
 import {
   detectPixKeyType,
@@ -2520,6 +2521,23 @@ export function createGrowthAdminRouter(db) {
     const existing = db.prepare("SELECT id, name FROM clinics WHERE id = ? LIMIT 1").get(targetId);
     if (!existing) {
       return res.status(404).json({ error: "Clínica não encontrada.", code: "NOT_FOUND" });
+    }
+
+    // Apagar a clínica apaga os prontuários junto. Só passa sem prontuário de gente de verdade:
+    // demonstração (is_demo) e os pacientes fictícios da clínica de exemplo (pat_01, pat_od_01) não contam.
+    const temProntuario = db
+      .prepare(`
+        SELECT 1 FROM patients p JOIN clinics c ON c.id = p.clinic_id AND c.is_demo = 0
+        WHERE c.id = ? AND p.id NOT GLOB 'pat_[0-9][0-9]' AND p.id NOT GLOB 'pat_od_[0-9][0-9]' AND ${TEM_PRONTUARIO}
+        LIMIT 1
+      `)
+      .get(targetId);
+    if (temProntuario) {
+      audit(db, req, "clinic.delete_denied", { clinicId: targetId, status: 409 });
+      return res.status(409).json({
+        error: "Esta clínica tem prontuário de paciente e não pode ser excluída: a lei manda guardar por 20 anos.",
+        code: "CLINIC_HAS_RECORDS",
+      });
     }
 
     const fallback = db

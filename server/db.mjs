@@ -14,6 +14,19 @@ export function makeId(prefix = "id") {
   return `${prefix}_${crypto.randomBytes(8).toString("hex")}`;
 }
 
+/**
+ * Condição SQL: o paciente `p` tem prontuário (evolução, exame, anexo, problema ou atendimento feito).
+ * Lei 13.787/2018: guarda de 20 anos. Paciente nesse caso só é arquivado, e a clínica dele não é excluída.
+ */
+export const TEM_PRONTUARIO = `(
+  EXISTS (SELECT 1 FROM clinical_notes WHERE patient_id = p.id)
+  OR EXISTS (SELECT 1 FROM exames WHERE clinic_id = p.clinic_id AND patient_id = p.id)
+  OR EXISTS (SELECT 1 FROM anexos WHERE clinic_id = p.clinic_id AND patient_id = p.id)
+  OR EXISTS (SELECT 1 FROM patient_problems WHERE clinic_id = p.clinic_id AND patient_id = p.id)
+  OR EXISTS (SELECT 1 FROM appointments WHERE patient_id = p.id
+    AND (status IN ('completed', 'in_progress', 'waiting') OR checked_in_at IS NOT NULL))
+)`;
+
 export function makeToken(bytes = 18) {
   return crypto.randomBytes(bytes).toString("base64url");
 }

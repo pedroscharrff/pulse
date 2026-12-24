@@ -185,7 +185,6 @@ export const PatientDrawer360: React.FC<{
 
   // Prontuário SOAP + CID-10 + SIGTAP
   const [soap, setSoap] = useState({
-    type: "evolucao",
     professionalId: "",
     subjective: "",
     objective: "",
@@ -459,7 +458,6 @@ export const PatientDrawer360: React.FC<{
         .filter((r) => r.drug.trim())
         .map((r) => ({ medication: r.drug.trim(), dosage: r.dosage, instructions: r.instructions }));
       await api.admin.addClinicalNote(patient.id, {
-        type: soap.type,
         professionalId: soap.professionalId || signerId || undefined,
         amendsNoteId: adendoDe?.id,
         subjective: soap.subjective,

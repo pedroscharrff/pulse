@@ -14,6 +14,7 @@ process.env.PULSO_SUS_DB_PATH = path.join(tmp, "sus.sqlite");
 
 const { createApp } = await import("../server/index.mjs");
 const { closeSusDatabase, extractBdsiaPackage } = await import("../server/datasus.mjs");
+const { hashPassword } = await import("../server/db.mjs");
 
 const SLUG = "dra-helena-vilar"; // clínica de exemplo (cli_helena)
 let db, server, base;
@@ -228,6 +229,80 @@ test("Site: a clínica de exemplo sai da raiz e da lista quando existe uma de ve
 
   const raiz = await call("GET", "/");
   if (raiz.text.includes('id="root"')) assert.match(raiz.text, /<title>Clínica Real/); // só com a interface compilada
+});
+
+test("Excluir clínica: com prontuário de paciente não apaga; contato, demonstração e exemplo sem uso real, sim", async () => {
+  const criar = async (body) => (await call("POST", "/api/admin/agency/clinics", { as: "gestao", body })).json.clinic.id;
+  const excluir = (id) => call("DELETE", `/api/admin/agency/clinics/${id}`, { as: "gestao" });
+  const existe = (id) => Boolean(db.prepare("SELECT 1 FROM clinics WHERE id = ?").get(id));
+  const paciente = (id, clinica) => {
+    novoPaciente(id, "Paciente da Clínica");
+    db.prepare("UPDATE patients SET clinic_id = ? WHERE id = ?").run(clinica, id);
+  };
+  const evolucao = (id, clinica, pac) =>
+    db.prepare("INSERT INTO clinical_notes (id, clinic_id, patient_id, subjective, created_at) VALUES (?, ?, ?, 'Dor', ?)").run(id, clinica, pac, new Date().toISOString());
+
+  const real = await criar({ name: "Clínica com Prontuário" });
+  paciente("pat_exclusao_real", real);
+  evolucao("note_exclusao_real", real, "pat_exclusao_real");
+  const negada = await excluir(real);
+  assert.equal(negada.status, 409);
+  assert.equal(negada.json.code, "CLINIC_HAS_RECORDS");
+  assert.ok(db.prepare("SELECT 1 FROM clinical_notes WHERE id = 'note_exclusao_real'").get(), "a evolução continua guardada");
+
+  const soContato = await criar({ name: "Clínica só com Contato" });
+  paciente("pat_exclusao_contato", soContato);
+  assert.equal((await excluir(soContato)).status, 200);
+  assert.equal(existe(soContato), false);
+
+  // A demonstração já nasce com paciente fictício na fila de espera.
+  const clone = await call("POST", "/api/admin/agency/clinics/clone", { as: "gestao", body: { name: "Prospect Descartável" } });
+  assert.equal(clone.status, 201);
+  assert.equal((await excluir(clone.json.clinic.id)).status, 200);
+
+  // Exemplo usado com paciente de verdade é protegido; só com os fictícios, sai.
+  paciente("pat_exclusao_exemplo", "cli_odontoprime");
+  evolucao("note_exclusao_exemplo", "cli_odontoprime", "pat_exclusao_exemplo");
+  assert.equal((await excluir("cli_odontoprime")).status, 409);
+  db.prepare("DELETE FROM patients WHERE id = 'pat_exclusao_exemplo'").run();
+  assert.ok(db.prepare("SELECT 1 FROM appointments WHERE clinic_id = 'cli_odontoprime' AND status = 'completed'").get(), "o exemplo tem atendimento fictício");
+  assert.equal((await excluir("cli_odontoprime")).status, 200);
+});
+
+test("Login: quem fez a instalação cai na clínica de verdade, não na de exemplo", async () => {
+  const agora = new Date().toISOString();
+  db.prepare("INSERT INTO users (id, name, email, password_hash, role, default_clinic_id, active, created_at) VALUES ('usr_dono', 'Dono Novo', 'dono@nova.test', ?, 'owner', 'cli_helena', 1, ?)")
+    .run(hashPassword("senha-do-dono-123"), agora);
+  db.prepare("INSERT INTO clinic_members (user_id, clinic_id, role, created_at) VALUES ('usr_dono', 'cli_helena', 'owner', ?)").run(agora);
+  // Outro aparelho: login novo, sem clínica escolhida no navegador.
+  const entrar = async () => {
+    const r = await call("POST", "/api/auth/login", { body: { email: "dono@nova.test", password: "senha-do-dono-123" } });
+    assert.equal(r.status, 200, r.text);
+    const semEscolha = await fetch(`${base}/api/admin/context`, { headers: { Cookie: r.cookie } });
+    assert.equal((await semEscolha.json()).clinic.id, r.json.activeClinicId, "login e painel abrem a mesma clínica");
+    return { ativa: r.json.activeClinicId, cookie: r.cookie };
+  };
+  const criar = async (cookie, body) => {
+    const r = await fetch(`${base}/api/admin/agency/clinics`, { method: "POST", headers: { "Content-Type": "application/json", Cookie: cookie }, body: JSON.stringify(body) });
+    return (await r.json()).clinic.id;
+  };
+
+  const primeira = await entrar();
+  assert.equal(primeira.ativa, "cli_helena", "sem clínica própria, abre a de exemplo");
+  await criar(primeira.cookie, { name: "Demo do Dono", isDemo: true });
+  assert.equal((await entrar()).ativa, "cli_helena", "demonstração não toma o lugar");
+  const real = await criar(primeira.cookie, { name: "Clínica do Dono" });
+  assert.equal((await entrar()).ativa, real);
+
+  const segunda = await criar(primeira.cookie, { name: "Segunda do Dono" });
+  db.prepare("UPDATE users SET default_clinic_id = ? WHERE id = 'usr_dono'").run(segunda);
+  assert.equal((await entrar()).ativa, segunda, "a padrão da pessoa vale quando é de verdade");
+});
+
+test("Site: endereço malformado não derruba a página com erro 500", async () => {
+  for (const url of ["/c/%E0%A4%A", "/confirmar/%E0%A4%A", "/api/public/clinic/%E0%A4%A"]) {
+    assert.ok((await call("GET", url)).status < 500, url);
+  }
 });
 
 test("DATASUS: extrai o 7z de dentro do .exe com o programa certo deste sistema", () => {
