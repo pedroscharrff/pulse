@@ -2034,16 +2034,6 @@ export const api = {
         method: "POST",
         body,
       }),
-    updateClinicalNote: (patientId: string, noteId: string, body: Record<string, unknown>) =>
-      request<Record<string, unknown>>(
-        `/api/admin/patients/${encodeURIComponent(patientId)}/notes/${encodeURIComponent(noteId)}`,
-        { method: "PATCH", body },
-      ),
-    deleteClinicalNote: (patientId: string, noteId: string) =>
-      request<{ ok: boolean }>(
-        `/api/admin/patients/${encodeURIComponent(patientId)}/notes/${encodeURIComponent(noteId)}`,
-        { method: "DELETE" },
-      ),
     listProposals: (query?: { status?: string; patientId?: string }) =>
       request<Record<string, unknown>>("/api/admin/proposals", { query }),
     createProposal: (patientId: string, body: Record<string, unknown>) =>

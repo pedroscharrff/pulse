@@ -745,7 +745,7 @@ const AddFilaModal: React.FC<{ context: AdminContextResponse; onClose: () => voi
     }
     const t = window.setTimeout(async () => {
       try {
-        const r = (await api.admin.listPatients({ search: term, limit: 6 } as never)) as { patients?: Array<{ id: string; name: string; phone: string }> };
+        const r = (await api.admin.listPatients({ q: term, limit: 6 })) as { patients?: Array<{ id: string; name: string; phone: string }> };
         setResults((r.patients || []).slice(0, 6));
       } catch {
         setResults([]);

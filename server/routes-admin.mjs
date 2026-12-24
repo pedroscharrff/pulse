@@ -220,6 +220,8 @@ function formatService(srv) {
   };
 }
 
+const semAcento = (v) => String(v || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+
 function formatClinicalNote(row) {
   return {
     id: row.id,
@@ -244,6 +246,7 @@ function formatClinicalNote(row) {
     sigtapLabel: row.sigtap_label || "",
     prescription: safeJsonParse(row.prescription_json, []),
     bodyMarks: safeJsonParse(row.body_marks_json, []),
+    amendsNoteId: row.amends_note_id || null,
     createdAt: row.created_at,
   };
 }
@@ -2216,6 +2219,9 @@ export function createAdminRouter(db) {
     const sourceFilter = String(req.query.source || "").trim().toLowerCase();
     const tagFilter = String(req.query.tag || "").trim().toLowerCase();
     const search = String(req.query.search || "").trim().toLowerCase();
+    // q: busca rápida para escolher um paciente (nome, telefone, e-mail, CPF). search: busca ampla do CRM.
+    const q = semAcento(req.query.q).trim();
+    const limit = Math.max(0, Math.floor(Number(req.query.limit)) || 0);
     const sort = String(req.query.sort || "updated").trim();
 
     const rows = db
@@ -2287,6 +2293,11 @@ export function createAdminRouter(db) {
     });
 
     let filteredForBoard = allFormatted;
+    if (q) {
+      filteredForBoard = filteredForBoard.filter((p) =>
+        semAcento([p.name, p.phone, p.email, p.cpf].filter(Boolean).join(" ")).includes(q),
+      );
+    }
     if (search) {
       filteredForBoard = filteredForBoard.filter((p) => {
         const hay = [p.name, p.phone, p.email, p.cpf, p.chiefComplaint, p.notes, ...(p.tags || [])]
@@ -2335,7 +2346,7 @@ export function createAdminRouter(db) {
     return res.json({
       total: patients.length,
       stages,
-      patients,
+      patients: limit ? patients.slice(0, limit) : patients,
     });
   });
 
@@ -2927,15 +2938,25 @@ export function createAdminRouter(db) {
       });
     }
 
-    let professionalId = null;
-    let authorName = String(body.authorName || req.user?.name || "").trim().slice(0, 120);
-    if (body.professionalId) {
+    // Quem assina é quem está logado, nunca o que o navegador manda. Só a gestão registra
+    // em nome de outro profissional, e author_name continua guardando quem digitou.
+    const authorName = String(req.user?.name || "").trim().slice(0, 120);
+    let professionalId = req.professionalId || null;
+    if (body.professionalId && req.clinicAccesses?.has("gestao")) {
       const prof = db
-        .prepare("SELECT id, name FROM professionals WHERE id = ? AND clinic_id = ? LIMIT 1")
+        .prepare("SELECT id FROM professionals WHERE id = ? AND clinic_id = ? LIMIT 1")
         .get(String(body.professionalId).trim(), clinic.id);
-      if (prof) {
-        professionalId = prof.id;
-        if (!body.authorName) authorName = prof.name;
+      if (prof) professionalId = prof.id;
+    }
+
+    let amendsNoteId = null;
+    if (body.amendsNoteId) {
+      amendsNoteId =
+        db
+          .prepare("SELECT id FROM clinical_notes WHERE id = ? AND patient_id = ? AND clinic_id = ? LIMIT 1")
+          .get(String(body.amendsNoteId).trim(), patient.id, clinic.id)?.id || null;
+      if (!amendsNoteId) {
+        return res.status(404).json({ error: "Evolução original não encontrada.", code: "NOT_FOUND" });
       }
     }
 
@@ -2951,21 +2972,23 @@ export function createAdminRouter(db) {
     const nowIso = new Date().toISOString();
     const finalTitle =
       title ||
-      (noteType === "prescription"
-        ? "Receituario Medico"
-        : noteType === "certificate"
-          ? "Atestado Clinico"
-          : noteType === "exam_request"
-            ? "Solicitacao de Exames"
-            : "Evolucao Clinica");
+      (amendsNoteId
+        ? "Adendo"
+        : noteType === "prescription"
+          ? "Receituario Medico"
+          : noteType === "certificate"
+            ? "Atestado Clinico"
+            : noteType === "exam_request"
+              ? "Solicitacao de Exames"
+              : "Evolucao Clinica");
 
     db.prepare(`
       INSERT INTO clinical_notes (
         id, clinic_id, patient_id, appointment_id, professional_id,
         author_name, note_type, title, subjective, objective,
         assessment, plan, content, cid_code, cid_label,
-        sigtap_code, sigtap_label, prescription_json, body_marks_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        sigtap_code, sigtap_label, prescription_json, body_marks_json, amends_note_id, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       noteId,
       clinic.id,
@@ -2986,6 +3009,7 @@ export function createAdminRouter(db) {
       sigtapLabel,
       JSON.stringify(prescription),
       JSON.stringify(bodyMarks),
+      amendsNoteId,
       nowIso,
     );
 
@@ -3009,83 +3033,15 @@ export function createAdminRouter(db) {
   });
 
   /**
-   * PATCH /api/admin/patients/:id/notes/:noteId
+   * Evolução não se edita nem se apaga (Lei 13.787/2018: guarda de 20 anos).
+   * Para corrigir ou completar: POST /patients/:id/notes com amendsNoteId (adendo).
    */
-  router.patch("/patients/:id/notes/:noteId", (req, res) => {
-    const clinic = req.clinic;
-    const body = req.body || {};
-    const current = db
-      .prepare("SELECT * FROM clinical_notes WHERE id = ? AND patient_id = ? AND clinic_id = ? LIMIT 1")
-      .get(req.params.noteId, req.params.id, clinic.id);
-    if (!current) {
-      return res.status(404).json({ error: "Registro clinico nao encontrado.", code: "NOT_FOUND" });
-    }
-
-    const nextPrescriptionJson =
-      body.prescription !== undefined
-        ? JSON.stringify(sanitizePrescriptionItems(body.prescription))
-        : current.prescription_json;
-
-    db.prepare(`
-      UPDATE clinical_notes
-      SET
-        note_type = ?,
-        title = ?,
-        subjective = ?,
-        objective = ?,
-        assessment = ?,
-        plan = ?,
-        content = ?,
-        cid_code = ?,
-        cid_label = ?,
-        sigtap_code = ?,
-        sigtap_label = ?,
-        prescription_json = ?,
-        body_marks_json = ?
-      WHERE id = ?
-    `).run(
-      NOTE_TYPES.has(body.noteType) ? body.noteType : current.note_type,
-      body.title !== undefined ? String(body.title).trim().slice(0, 180) : current.title,
-      body.subjective !== undefined ? String(body.subjective).trim().slice(0, 4000) : current.subjective,
-      body.objective !== undefined ? String(body.objective).trim().slice(0, 4000) : current.objective,
-      body.assessment !== undefined ? String(body.assessment).trim().slice(0, 4000) : current.assessment,
-      body.plan !== undefined ? String(body.plan).trim().slice(0, 4000) : current.plan,
-      body.content !== undefined ? String(body.content).trim().slice(0, 8000) : current.content,
-      body.cidCode !== undefined ? String(body.cidCode).trim().toUpperCase().slice(0, 16) : current.cid_code,
-      body.cidLabel !== undefined ? String(body.cidLabel).trim().slice(0, 200) : current.cid_label,
-      body.sigtapCode !== undefined ? String(body.sigtapCode).replace(/\D/g, "").slice(0, 16) : current.sigtap_code,
-      body.sigtapLabel !== undefined ? String(body.sigtapLabel).trim().slice(0, 240) : current.sigtap_label,
-      nextPrescriptionJson,
-      body.bodyMarks !== undefined ? JSON.stringify(sanitizeBodyMarks(body.bodyMarks)) : current.body_marks_json,
-      current.id,
-    );
-
-    const updated = db
-      .prepare(`
-        SELECT n.*, pr.name AS professional_name, pr.role AS professional_role, pr.registry AS professional_registry
-        FROM clinical_notes n
-        LEFT JOIN professionals pr ON pr.id = n.professional_id
-        WHERE n.id = ?
-      `)
-      .get(current.id);
-
-    return res.json({ note: formatClinicalNote(updated) });
-  });
-
-  /**
-   * DELETE /api/admin/patients/:id/notes/:noteId
-   */
-  router.delete("/patients/:id/notes/:noteId", (req, res) => {
-    const clinic = req.clinic;
-    const current = db
-      .prepare("SELECT id FROM clinical_notes WHERE id = ? AND patient_id = ? AND clinic_id = ? LIMIT 1")
-      .get(req.params.noteId, req.params.id, clinic.id);
-    if (!current) {
-      return res.status(404).json({ error: "Registro clinico nao encontrado.", code: "NOT_FOUND" });
-    }
-    db.prepare("DELETE FROM clinical_notes WHERE id = ?").run(current.id);
-    return res.json({ ok: true, id: current.id });
-  });
+  router.all("/patients/:id/notes/:noteId", (_req, res) =>
+    res.status(405).set("Allow", "").json({
+      error: "A evolução já registrada não pode ser alterada nem apagada. Registre um adendo.",
+      code: "NOTE_IMMUTABLE",
+    }),
+  );
 
   /**
    * GET /api/admin/proposals

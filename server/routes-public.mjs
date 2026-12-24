@@ -155,11 +155,12 @@ function formatServicePublic(srv) {
   };
 }
 
-function findClinicBySlugOrDefault(db, slug) {
+/** Clínica do endereço. Sem slug: a primeira de verdade; a de exemplo só quando não há outra. */
+export function findClinicBySlugOrDefault(db, slug) {
   if (slug && slug !== "default") {
     return db.prepare("SELECT * FROM clinics WHERE slug = ? OR id = ? LIMIT 1").get(slug, slug);
   }
-  return db.prepare("SELECT * FROM clinics ORDER BY is_demo DESC, created_at ASC LIMIT 1").get();
+  return db.prepare("SELECT * FROM clinics ORDER BY exemplo ASC, is_demo ASC, created_at ASC LIMIT 1").get();
 }
 
 function getDayRule(professional, clinic, dateStr) {
@@ -450,7 +451,8 @@ export function createPublicRouter(db) {
         SELECT id, slug, name, specialty, tagline, palette, primary_color,
                city, state, hero_image, google_rating, google_reviews_count, is_demo
         FROM clinics
-        ORDER BY is_demo DESC, created_at ASC
+        WHERE exemplo = 0 OR NOT EXISTS (SELECT 1 FROM clinics WHERE exemplo = 0 AND is_demo = 0)
+        ORDER BY exemplo ASC, is_demo ASC, created_at ASC
       `)
       .all();
 
@@ -984,16 +986,24 @@ export function createPublicRouter(db) {
     const action = String(req.body?.action || "confirm").trim().toLowerCase();
     const nowIso = new Date().toISOString();
 
+    // O link do paciente continua valendo depois da consulta: só mexe em horário ainda em aberto.
+    const emAberto = ["scheduled", "confirmed"].includes(row.status);
+    const naClinica = ["waiting", "called", "in_progress"].includes(row.status);
+    if (["confirm", "reschedule", "cancel"].includes(action) && !emAberto && !(action === "confirm" && naClinica)) {
+      return res.status(409).json(
+        row.status === "cancelled"
+          ? { error: "Esta consulta ja foi cancelada. Agende um novo horario.", code: "ALREADY_CANCELLED" }
+          : {
+              error: naClinica
+                ? "Seu atendimento ja comecou. Fale com a recepcao."
+                : "Esta consulta ja foi encerrada. Agende um novo horario.",
+              code: "APPOINTMENT_CLOSED",
+            },
+      );
+    }
+
     if (action === "confirm") {
-      if (row.status === "cancelled") {
-        return res.status(409).json({
-          error: "Esta consulta ja foi cancelada. Agende um novo horario.",
-          code: "ALREADY_CANCELLED",
-        });
-      }
-      const nextStatus = ["completed", "called", "waiting"].includes(row.status)
-        ? row.status
-        : "confirmed";
+      const nextStatus = naClinica ? row.status : "confirmed";
       db.prepare(`
         UPDATE appointments
         SET status = ?, confirmed_at = COALESCE(confirmed_at, ?), updated_at = ?

@@ -378,7 +378,7 @@ export const AdminConversas: React.FC<{ context: AdminContextResponse }> = ({ co
   const ensurePatients = useCallback(async () => {
     if (patients) return;
     try {
-      const res = (await api.admin.listPatients({ limit: 1000 })) as { patients?: PatientOption[] };
+      const res = (await api.admin.listPatients()) as { patients?: PatientOption[] };
       setPatients(
         (res.patients || [])
           .map((p) => ({ id: p.id, name: p.name, phone: p.phone }))

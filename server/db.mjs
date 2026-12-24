@@ -465,6 +465,7 @@ CREATE TABLE IF NOT EXISTS wa_messages (
 );
 
 CREATE INDEX IF NOT EXISTS idx_wa_contacts_clinic_last ON wa_contacts(clinic_id, last_message_at);
+CREATE INDEX IF NOT EXISTS idx_wa_contacts_patient ON wa_contacts(patient_id, clinic_id, last_message_at);
 CREATE INDEX IF NOT EXISTS idx_wa_messages_contact ON wa_messages(contact_id, created_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_wa_messages_waid ON wa_messages(clinic_id, wa_id) WHERE wa_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_clinic_members_clinic ON clinic_members(clinic_id);
@@ -476,11 +477,14 @@ CREATE INDEX IF NOT EXISTS idx_patients_clinic_stage ON patients(clinic_id, stag
 CREATE INDEX IF NOT EXISTS idx_patients_clinic_phone ON patients(clinic_id, phone);
 CREATE INDEX IF NOT EXISTS idx_appointments_clinic_starts ON appointments(clinic_id, starts_at);
 CREATE INDEX IF NOT EXISTS idx_appointments_prof_starts ON appointments(professional_id, starts_at);
+CREATE INDEX IF NOT EXISTS idx_appointments_patient ON appointments(patient_id, starts_at);
 CREATE INDEX IF NOT EXISTS idx_appointments_confirm ON appointments(confirm_token);
 CREATE INDEX IF NOT EXISTS idx_appointments_triage ON appointments(triage_token);
 CREATE INDEX IF NOT EXISTS idx_clinical_notes_patient ON clinical_notes(patient_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_proposals_clinic_status ON proposals(clinic_id, status);
+CREATE INDEX IF NOT EXISTS idx_proposals_patient ON proposals(patient_id);
 CREATE INDEX IF NOT EXISTS idx_proposals_token ON proposals(token);
+CREATE INDEX IF NOT EXISTS idx_transactions_patient ON transactions(patient_id);
 CREATE INDEX IF NOT EXISTS idx_transactions_clinic_status ON transactions(clinic_id, status, due_date);
 CREATE INDEX IF NOT EXISTS idx_recovery_clinic_queue ON recovery_actions(clinic_id, queue_type, status);
 CREATE INDEX IF NOT EXISTS idx_webhooks_clinic ON webhooks(clinic_id);
@@ -513,6 +517,8 @@ export function openDatabase(dbPath = process.env.PULSO_DB_PATH || DEFAULT_DB_PA
   ensureColumn(db, "clinical_notes", "sigtap_label", "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, "clinical_notes", "prescription_json", "TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(db, "clinical_notes", "body_marks_json", "TEXT NOT NULL DEFAULT '[]'");
+  // Adendo: evolução que corrige ou completa outra (a original nunca muda).
+  ensureColumn(db, "clinical_notes", "amends_note_id", "TEXT DEFAULT NULL");
   ensureColumn(db, "clinic_members", "accesses", "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, "clinic_members", "professional_id", "TEXT DEFAULT NULL");
   ensureColumn(db, "appointments", "risk", "TEXT NOT NULL DEFAULT ''");
