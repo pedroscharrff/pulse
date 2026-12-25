@@ -2899,6 +2899,8 @@ export function createGrowthAdminRouter(db) {
         requestBody: r.request_body,
         responseBody: r.response_body,
         errorMessage: r.error_message,
+        attempts: r.attempts,
+        nextAttemptAt: r.next_attempt_at,
         createdAt: r.created_at,
       })),
     });
@@ -2928,6 +2930,8 @@ export function createGrowthAdminRouter(db) {
         requestBody: r.request_body,
         responseBody: r.response_body,
         errorMessage: r.error_message,
+        attempts: r.attempts,
+        nextAttemptAt: r.next_attempt_at,
         createdAt: r.created_at,
       })),
     });

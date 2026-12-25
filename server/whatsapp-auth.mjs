@@ -25,6 +25,9 @@ function emFila(arquivo, tarefa) {
   return proxima;
 }
 
+/** Espera terminar o que está sendo gravado: creds.json pela metade obriga a ler o QR de novo. */
+export const sessaoGravada = () => Promise.all(filas.values());
+
 const nomeSeguro = (arquivo) => arquivo.replace(/\//g, "__").replace(/:/g, "-");
 
 export async function useEncryptedFileAuthState(pasta, { BufferJSON, initAuthCreds, proto }) {

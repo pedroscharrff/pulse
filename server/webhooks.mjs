@@ -30,26 +30,46 @@ export function signWebhookPayload(secret, bodyString, timestamp) {
     .digest("hex");
 }
 
+/** Espera antes de cada nova tentativa, em minutos: cobre um n8n fora do ar durante a noite. */
+const ESPERAS_MIN = [1, 5, 30, 120, 720];
+
 /**
  * Dispara um unico webhook, registra o log em webhook_logs e retorna o resultado.
+ * Com `insistir`, a entrega que falhar volta para a fila (reenviarWebhooks).
  */
-export async function deliverWebhook(db, webhook, event, payload, { timeoutMs = 5000 } = {}) {
-  const startedAt = Date.now();
-  const timestamp = new Date().toISOString();
-  const envelope = {
+export async function deliverWebhook(db, webhook, event, payload, { timeoutMs = 5000, insistir = false } = {}) {
+  const now = new Date();
+  const log = { id: makeId("wlog"), event, attempts: 0 };
+  // O id do evento é o mesmo em todas as tentativas: é por ele que quem recebe descarta repetido.
+  log.request_body = JSON.stringify({
     id: makeId("evt"),
     event,
     clinic_id: webhook.clinic_id,
-    created_at: timestamp,
+    created_at: now.toISOString(),
     data: payload,
-  };
-  const bodyString = JSON.stringify(envelope);
-  const signature = signWebhookPayload(webhook.secret, bodyString, timestamp);
+  });
+  db.prepare(`
+    INSERT INTO webhook_logs (id, webhook_id, clinic_id, event, request_body, attempts, created_at)
+    VALUES (?, ?, ?, ?, ?, 0, ?)
+  `).run(log.id, webhook.id, webhook.clinic_id, event, log.request_body, now.toISOString());
+  return tentarEntrega(db, webhook, log, { timeoutMs, insistir, now });
+}
 
+async function tentarEntrega(db, webhook, log, { timeoutMs = 5000, insistir, now }) {
+  const startedAt = Date.now();
+  const attempts = log.attempts + 1;
+  const espera = insistir ? ESPERAS_MIN[attempts - 1] : undefined;
+  const nextAttemptAt = espera ? new Date(now.getTime() + espera * 60_000).toISOString() : null;
+  // Marca a próxima antes de enviar: se o servidor cair no meio, o evento não se perde.
+  db.prepare("UPDATE webhook_logs SET attempts = ?, next_attempt_at = ? WHERE id = ?").run(attempts, nextAttemptAt, log.id);
+
+  // Assinatura com a hora desta tentativa: quem recebe recusa assinatura velha.
+  const timestamp = new Date().toISOString();
+  const signature = signWebhookPayload(webhook.secret, log.request_body, timestamp);
   const headers = {
     "Content-Type": "application/json; charset=utf-8",
     "User-Agent": "Pulso-Webhooks/1.0",
-    "X-Pulso-Event": event,
+    "X-Pulso-Event": log.event,
     "X-Pulso-Timestamp": timestamp,
   };
   if (signature) {
@@ -65,7 +85,7 @@ export async function deliverWebhook(db, webhook, event, payload, { timeoutMs = 
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
-    const init = { method: "POST", headers, body: bodyString, signal: controller.signal };
+    const init = { method: "POST", headers, body: log.request_body, signal: controller.signal };
     // Sem seguir redirecionamento: a assinatura vale para o endereço cadastrado.
     const res = webhookPodeSerLocal()
       ? await fetch(webhook.url, { ...init, redirect: "manual" })
@@ -84,40 +104,44 @@ export async function deliverWebhook(db, webhook, event, payload, { timeoutMs = 
   }
 
   const durationMs = Math.max(1, Date.now() - startedAt);
-  const logId = makeId("wlog");
-
+  const pendente = !ok && nextAttemptAt !== null;
   try {
+    // O corpo inteiro só fica enquanto ainda pode ser reenviado.
     db.prepare(`
-      INSERT INTO webhook_logs (
-        id, webhook_id, clinic_id, event, status_code, ok, duration_ms,
-        request_body, response_body, error_message, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      logId,
-      webhook.id,
-      webhook.clinic_id,
-      event,
-      statusCode,
-      ok,
-      durationMs,
-      bodyString.slice(0, 4000),
-      responseBody,
-      errorMessage.slice(0, 500),
-      timestamp,
-    );
+      UPDATE webhook_logs
+      SET status_code = ?, ok = ?, duration_ms = ?, response_body = ?, error_message = ?,
+          next_attempt_at = ?, request_body = CASE WHEN ? THEN request_body ELSE substr(request_body, 1, 4000) END
+      WHERE id = ?
+    `).run(statusCode, ok, durationMs, responseBody, errorMessage.slice(0, 500), pendente ? nextAttemptAt : null, pendente ? 1 : 0, log.id);
   } catch {
     // Nunca quebra fluxo principal por erro de log de webhook
   }
 
   return {
-    logId,
+    logId: log.id,
     webhookId: webhook.id,
-    event,
+    event: log.event,
     statusCode,
     ok: Boolean(ok),
     durationMs,
     errorMessage,
   };
+}
+
+/** Reenvia as entregas que falharam e já esperaram o bastante. Usa o endereço e o segredo atuais. */
+export async function reenviarWebhooks(db, now = new Date()) {
+  // Webhook desligado: o que estava na fila morre com ele, em vez de sair tudo de uma vez ao religar.
+  db.prepare("UPDATE webhook_logs SET next_attempt_at = NULL WHERE next_attempt_at IS NOT NULL AND webhook_id IN (SELECT id FROM webhooks WHERE active = 0)").run();
+  const vencidas = db
+    .prepare(`
+      SELECT l.id, l.event, l.request_body, l.attempts, w.id AS webhook_id, w.clinic_id, w.url, w.secret
+      FROM webhook_logs l JOIN webhooks w ON w.id = l.webhook_id
+      WHERE l.next_attempt_at <= ? ORDER BY l.next_attempt_at LIMIT 50
+    `)
+    .all(now.toISOString());
+  return Promise.all(
+    vencidas.map((l) => tentarEntrega(db, { id: l.webhook_id, clinic_id: l.clinic_id, url: l.url, secret: l.secret }, l, { insistir: true, now })),
+  );
 }
 
 /**
@@ -188,7 +212,7 @@ export function dispatchWebhookEvent(db, clinicId, event, payload) {
 
   return Promise.all(
     matching.map((hook) =>
-      deliverWebhook(db, hook, event, payload).catch(() => null),
+      deliverWebhook(db, hook, event, payload, { insistir: true }).catch(() => null),
     ),
   );
 }

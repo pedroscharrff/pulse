@@ -86,6 +86,7 @@ Toda resposta de erro traz `error` (texto para a pessoa) e, em geral, `code`. Em
   - `POST /appointments/:id/cancel` `{ reason? }`: cancela. Dispara `appointment.cancelled`.
   - Remarcar e cancelar só valem para consulta `scheduled` ou `confirmed`; nos outros status a resposta é `409 INVALID_STATUS`. Os dois pedem escopo `write` e registram a chave usada nas observações da consulta.
   - `GET /appointments?updatedSince=ISO-8601`: conciliação. Devolve o que mudou desde o horário informado, em ordem de alteração e até 500 por vez, com `updatedAt` para paginar. Serve para quem perdeu um webhook.
+- **Entrega de webhook:** qualquer resposta fora de 2xx, ou nenhuma em 5 s, é refeita depois de 1 min, 5 min, 30 min, 2 h e 12 h, com o endereço e o segredo atuais. O corpo e o `id` do evento são os mesmos em todas as tentativas; `X-Pulso-Timestamp` e a assinatura são novos. Quem recebe deve ignorar `id` repetido e usar `created_at` para a ordem. `attempts` e `nextAttemptAt` aparecem em `GET /webhooks/logs`. Desligar o webhook descarta o que estava na fila; o botão Testar não repete.
 
 ### API SUS / DATASUS (`server/routes-sus.mjs`, montada em `/api/sus`)
 - `GET /status` · `GET /packages` · `POST /sync`

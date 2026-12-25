@@ -13,6 +13,7 @@ import { navigate, useRoute } from "./lib/router";
 import { SPACES, accessesOf, professionalIdOf, readSpace, saveSpace, sectionAllowed, type Access } from "./lib/spaces";
 import { AdminShell, type AdminShellBadges } from "./components/AdminShell";
 import { AuthGate } from "./components/AuthGate";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { PulsoLogo } from "./components/PulsoLogo";
 import { PrimeiroAcesso } from "./components/PrimeiroAcesso";
 import type { PrimeiroAcesso as PrimeiroAcessoStatus } from "./lib/api";
@@ -107,6 +108,13 @@ const ModuleFallback: React.FC = () => (
     <p className="panel-title">Carregando módulo...</p>
     <p className="panel-sub">Sincronizando dados em tempo real.</p>
   </div>
+);
+
+/** Uma tela: mostra o carregando enquanto baixa e o aviso, só no lugar dela, se quebrar. */
+const Tela: React.FC<{ children: React.ReactNode }> = ({ children }) => (
+  <ErrorBoundary>
+    <Suspense fallback={<ModuleFallback />}>{children}</Suspense>
+  </ErrorBoundary>
 );
 
 export const App: React.FC = () => {
@@ -277,30 +285,30 @@ export const App: React.FC = () => {
   }
   if (route.kind === "confirm") {
     return (
-      <Suspense fallback={<ModuleFallback />}>
+      <Tela>
         <ConfirmPage token={route.token} />
-      </Suspense>
+      </Tela>
     );
   }
   if (route.kind === "triage") {
     return (
-      <Suspense fallback={<ModuleFallback />}>
+      <Tela>
         <TriagePage token={route.token} />
-      </Suspense>
+      </Tela>
     );
   }
   if (route.kind === "proposal") {
     return (
-      <Suspense fallback={<ModuleFallback />}>
+      <Tela>
         <ProposalPage token={route.token} />
-      </Suspense>
+      </Tela>
     );
   }
   if (route.kind === "tv") {
     return (
-      <Suspense fallback={<ModuleFallback />}>
+      <Tela>
         <TvPanelPage slug={route.slug} />
-      </Suspense>
+      </Tela>
     );
   }
 
@@ -381,7 +389,7 @@ export const App: React.FC = () => {
       )}
 
       {adminCtx ? (
-        <Suspense fallback={<ModuleFallback />}>
+        <Tela key={route.section}>
           {route.section === "dashboard" && (
             <AdminDashboard
               ctx={adminCtx}
@@ -431,7 +439,7 @@ export const App: React.FC = () => {
           {route.section === "relatorios" && <AdminRelatorios context={adminCtx} />}
           {route.section === "contratos" && <AdminContratos context={adminCtx} soPaciente={space === "recepcao"} />}
           {route.section === "atendimentos" && <AdminAtendimentos context={adminCtx} space={space} accesses={accesses} />}
-        </Suspense>
+        </Tela>
       ) : (
         <div className="panel">
           <p className="panel-title">Carregando clínica ativa...</p>

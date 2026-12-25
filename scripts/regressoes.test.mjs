@@ -5,6 +5,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -17,7 +19,8 @@ process.env.PULSO_SUS_DB_PATH = path.join(tmp, "sus.sqlite");
 
 const { createApp } = await import("../server/index.mjs");
 const { closeSusDatabase, extractBdsiaPackage } = await import("../server/datasus.mjs");
-const { hashPassword } = await import("../server/db.mjs");
+const { hashPassword, openDatabase } = await import("../server/db.mjs");
+const { reenviarWebhooks, signWebhookPayload } = await import("../server/webhooks.mjs");
 const { responderErro } = await import("../server/erros.mjs");
 const { detectPixKeyType, normalizePixKey } = await import("../server/pix.mjs");
 const { expirarReservas, prazoDoSinal } = await import("../server/routes-public.mjs");
@@ -49,6 +52,23 @@ function novoPaciente(id, name, extra = {}) {
 const HORA = 3600_000;
 const consulta = (reserva) => ({ ...db.prepare("SELECT * FROM appointments WHERE id = ?").get(reserva.appointment.id) });
 const cobranca = (id) => ({ ...db.prepare("SELECT * FROM transactions WHERE appointment_id = ? AND category = 'sinal_pix'").get(id) });
+
+/** Liga o servidor de verdade (node server/index.mjs) num processo separado. */
+async function ligarServidor(arquivo, pasta, porta = 0) {
+  const processo = spawn(process.execPath, ["server/index.mjs"], {
+    env: { ...process.env, PORT: String(porta), HOST: "127.0.0.1", PULSO_DB_PATH: arquivo, PULSO_WHATSAPP_DIR: path.join(pasta, "wa"), PULSO_EXAMES_DIR: path.join(pasta, "exames"), PULSO_MIDIA_DIR: path.join(pasta, "midia") },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const saiu = new Promise((r) => processo.once("exit", (codigo, sinal) => r({ codigo, sinal })));
+  let saida = "";
+  await new Promise((ok, falha) => {
+    const ouvir = (b) => { saida += b; if (saida.includes("Pulso rodando")) ok(); };
+    processo.stdout.on("data", ouvir);
+    processo.stderr.on("data", ouvir);
+    saiu.then(() => falha(new Error(`o servidor não ligou: ${saida}`)));
+  });
+  return { processo, saiu };
+}
 
 const comSinal = async () => (await call("GET", `/api/public/clinic/${SLUG}`)).json.services.find((s) => s.depositCents > 0);
 /** Último horário livre dos próximos 10 dias. */
@@ -420,26 +440,9 @@ test("Servidor de verdade: ao ligar já libera as reservas vencidas", async () =
   db.exec(`VACUUM INTO '${arquivo.replaceAll("'", "''")}'`);
   db.prepare("UPDATE appointments SET hold_expires_at = NULL WHERE id = ?").run(reserva.appointment.id);
 
-  const processo = spawn(process.execPath, ["server/index.mjs"], {
-    env: { ...process.env, PORT: "0", HOST: "127.0.0.1", PULSO_DB_PATH: arquivo, PULSO_WHATSAPP_DIR: path.join(pasta, "wa"), PULSO_EXAMES_DIR: path.join(pasta, "exames"), PULSO_MIDIA_DIR: path.join(pasta, "midia") },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  let saida = "";
-  try {
-    await new Promise((ok, falha) => {
-      const ouvir = (b) => { saida += b; if (saida.includes("Pulso rodando")) ok(); };
-      processo.stdout.on("data", ouvir);
-      processo.stderr.on("data", ouvir);
-      processo.once("exit", () => falha(new Error(`o servidor não ligou: ${saida}`)));
-    });
-  } finally {
-    const fechou = new Promise((r) => processo.once("exit", r));
-    if (processo.exitCode === null) {
-      processo.kill();
-      await fechou;
-    }
-  }
-  const { DatabaseSync } = await import("node:sqlite");
+  const { processo, saiu } = await ligarServidor(arquivo, pasta);
+  processo.kill();
+  await saiu;
   const copia = new DatabaseSync(arquivo);
   assert.equal(copia.prepare("SELECT status FROM appointments WHERE id = ?").get(reserva.appointment.id).status, "cancelled");
   copia.close();
@@ -777,4 +780,225 @@ test("Chave Pix: celular sem parênteses não é confundido com CPF", () => {
     assert.equal(detectPixKeyType(chave), tipo, chave);
     assert.equal(normalizePixKey(chave).key, noPix, chave);
   }
+});
+
+test("Sinal: consulta cancelada por qualquer caminho sai do a receber, e volta se a consulta voltar", async () => {
+  const chaveApi = (await call("POST", "/api/admin/api-keys", { as: "gestao", body: { name: "Cancelamento", scopes: ["read", "write"] } })).json.apiKey;
+  const painel = (metodo, id, caminho = "", body) => call(metodo, `/api/admin/appointments/${id}${caminho}`, { as: "gestao", body });
+  const link = (r, body) => call("POST", `/api/public/confirm/${r.appointment.confirmToken}`, { body });
+  const caminhos = {
+    "editar na agenda": (r) => painel("PATCH", r.appointment.id, "", { status: "cancelled" }),
+    "mudar o status": (r) => painel("POST", r.appointment.id, "/status", { status: "cancelled" }),
+    "apagar da agenda": (r) => painel("DELETE", r.appointment.id),
+    "link do paciente": (r) => link(r, { action: "cancel" }),
+    "API v1": (r) => fetch(`${base}/api/v1/appointments/${r.appointment.id}/cancel`, { method: "POST", headers: { "Content-Type": "application/json", "X-API-Key": chaveApi }, body: "{}" }),
+  };
+  let n = 0;
+  for (const [nome, cancelar] of Object.entries(caminhos)) {
+    const { reserva } = await reservar(`Cancela ${n}`, `1194444000${n++}`);
+    const id = reserva.appointment.id;
+    assert.equal(cobranca(id).status, "pending", nome);
+    assert.equal((await cancelar(reserva)).status, 200, nome);
+    assert.equal(consulta(reserva).status, "cancelled", nome);
+    assert.equal(cobranca(id).status, "cancelled", nome);
+    assert.equal((await painel("POST", id, "/status", { status: "scheduled" })).status, 200, nome);
+    assert.equal(cobranca(id).status, "pending", `${nome}: a consulta voltou`);
+    await painel("DELETE", id);
+  }
+
+  // Avisou que pagou e cancelou: fica em aberto para a recepção conferir e devolver.
+  const avisou = (await reservar("Avisou e Cancelou", "11944440010")).reserva;
+  await link(avisou, { action: "declare_pix" });
+  await link(avisou, { action: "cancel" });
+  assert.equal(consulta(avisou).status, "cancelled");
+  assert.equal(cobranca(avisou.appointment.id).status, "pending");
+
+  // Cancelou e só depois avisou que tinha pago: volta para a conferência.
+  const depois = (await reservar("Cancelou e Avisou", "11944440011")).reserva;
+  await link(depois, { action: "cancel" });
+  assert.equal(cobranca(depois.appointment.id).status, "cancelled");
+  await link(depois, { action: "declare_pix" });
+  assert.equal(cobranca(depois.appointment.id).status, "pending");
+
+  // Sinal pago não muda com o cancelamento nem com a volta, nem revive cobrança antiga.
+  const pago = (await reservar("Pagou o Sinal", "11944440012")).reserva;
+  const pid = pago.appointment.id;
+  assert.equal((await painel("POST", pid, "/confirm-deposit", {})).status, 200);
+  db.prepare("INSERT INTO transactions (id, clinic_id, appointment_id, type, category, description, amount_cents, method, status, due_date, created_at) SELECT 'tx_velha', clinic_id, appointment_id, type, category, 'QR antigo', amount_cents, method, 'cancelled', due_date, '2020-01-01' FROM transactions WHERE appointment_id = ?").run(pid);
+  for (const status of ["cancelled", "scheduled", "cancelled"]) {
+    await painel("POST", pid, "/status", { status });
+    assert.deepEqual(db.prepare("SELECT status FROM transactions WHERE appointment_id = ? ORDER BY created_at").all(pid).map((t) => t.status), ["cancelled", "paid"], status);
+  }
+});
+
+test("Sinal: atualizar acerta uma vez as consultas que já estavam canceladas", async () => {
+  const { reserva } = await reservar("Cancelada Antiga", "11944440020");
+  const { reserva: avisou } = await reservar("Antiga que Avisou", "11944440021");
+  const { reserva: aberta } = await reservar("Antiga em Aberto", "11944440022");
+  const arquivo = path.join(tmp, "antigo.sqlite");
+  db.exec(`VACUUM INTO '${arquivo.replaceAll("'", "''")}'`);
+  const antigo = new DatabaseSync(arquivo);
+  antigo.exec("DROP TRIGGER sinal_cancela_com_consulta; DROP TRIGGER sinal_volta_com_consulta;");
+  antigo.prepare("UPDATE appointments SET status = 'cancelled' WHERE id IN (?, ?)").run(reserva.appointment.id, avisou.appointment.id);
+  antigo.prepare("UPDATE appointments SET deposit_status = 'reported' WHERE id = ?").run(avisou.appointment.id);
+  antigo.close();
+
+  const status = (banco, r) => banco.prepare("SELECT status FROM transactions WHERE appointment_id = ?").get(r.appointment.id).status;
+  const novo = openDatabase(arquivo);
+  assert.equal(status(novo, reserva), "cancelled");
+  assert.equal(status(novo, avisou), "pending", "quem avisou que pagou continua para conferir");
+  assert.equal(status(novo, aberta), "pending", "consulta em aberto não muda");
+  novo.prepare("UPDATE transactions SET status = 'pending' WHERE appointment_id = ?").run(reserva.appointment.id);
+  novo.close();
+  const deNovo = openDatabase(arquivo);
+  assert.equal(status(deNovo, reserva), "pending", "não mexe de novo no que a clínica mudou depois");
+  deNovo.close();
+});
+
+test("Auditoria: abrir exame ou anexo registra quem viu e de qual paciente", async () => {
+  const pid = novoPaciente("pac_auditoria", "Paciente Auditado");
+  const png = { name: "foto.png", mime: "image/png", dataBase64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==" };
+  const anexo = (await call("POST", "/api/admin/anexos", { as: "medico", body: { patientId: pid, title: "Lesão", file: png } })).json.anexo.id;
+  const exame = (await call("POST", "/api/admin/exames", { as: "medico", body: { patientId: pid, names: ["Hemograma"] } })).json.exams[0].id;
+  assert.equal((await call("POST", `/api/admin/exames/${exame}/chegou`, { as: "recepcao", body: { file: png } })).status, 200);
+
+  const lidos = () =>
+    db.prepare("SELECT user_id, path, status, meta_json FROM audit_log WHERE action = 'admin.read_patient' AND (path LIKE '%/exames%' OR path LIKE '%/anexos%') ORDER BY rowid").all();
+  const antes = lidos().length;
+  const casos = [
+    [`/api/admin/anexos/${anexo}/arquivo`, "medico", 200, pid],
+    [`/api/admin/exames/${exame}/arquivo`, "medico", 200, pid],
+    [`/api/admin/anexos?patientId=${pid}`, "enfermagem", 200, pid],
+    [`/api/admin/exames?patientId=${pid}`, "medico", 200, pid],
+    [`/api/admin/exames/${exame}/arquivo`, "recepcao", 403, undefined], // tentativa barrada também conta
+  ];
+  for (const [url, as, status, patientId] of casos) {
+    assert.equal((await call("GET", url, { as })).status, status, url);
+    const ultimo = lidos().at(-1);
+    assert.equal(ultimo.path, url.split("?")[0]);
+    assert.equal(ultimo.user_id, db.prepare("SELECT id FROM users WHERE id = ?").get(`usr_demo_${as}`).id);
+    assert.equal(ultimo.status, status);
+    assert.equal(JSON.parse(ultimo.meta_json).patientId, patientId, url);
+  }
+  await call("GET", "/api/admin/exames?open=1", { as: "medico" }); // a fila recarrega isto a cada 20 s
+  assert.equal(lidos().length, antes + casos.length);
+});
+
+test("Webhook: entrega que falha é refeita com o mesmo evento, até dar certo ou acabar a paciência", async () => {
+  const recebidos = [];
+  let responder = 500;
+  const destino = http.createServer((req, res) => {
+    let corpo = "";
+    req.on("data", (b) => (corpo += b));
+    req.on("end", () => {
+      recebidos.push({ corpo, hora: req.headers["x-pulso-timestamp"], assinatura: req.headers["x-pulso-signature"] });
+      res.writeHead(responder).end("ok");
+    });
+  });
+  destino.listen(0, "127.0.0.1");
+  await new Promise((r) => destino.once("listening", r));
+  const url = `http://127.0.0.1:${destino.address().port}/`;
+  const criado = await call("POST", "/api/admin/webhooks", { as: "gestao", body: { name: "Integração", url, secret: "segredo-do-teste", events: ["patient.created"] } });
+  assert.equal(criado.status, 201, criado.text);
+  const id = criado.json.webhook.id;
+  const segredo = db.prepare("SELECT secret FROM webhooks WHERE id = ?").get(id).secret;
+  const log = () => db.prepare("SELECT * FROM webhook_logs WHERE webhook_id = ? ORDER BY rowid DESC LIMIT 1").get(id);
+  const novoEvento = async (n) => {
+    const antes = recebidos.length;
+    const r = await call("POST", "/api/admin/patients", { as: "gestao", body: { name: `Evento ${n}`, phone: `1193333000${n}` } });
+    assert.equal(r.status, 201, r.text);
+    for (let i = 0; i < 300 && !(recebidos.length > antes && log().status_code !== null); i++) await new Promise((ok) => setTimeout(ok, 10));
+    assert.equal(recebidos.length, antes + 1);
+  };
+  const daquiA = (min) => new Date(Date.now() + min * 60_000);
+  try {
+    await novoEvento(1);
+    assert.deepEqual([log().ok, log().attempts], [0, 1]);
+    assert.equal((await reenviarWebhooks(db)).length, 0, "ainda não esperou 1 minuto");
+    assert.equal((await reenviarWebhooks(db, daquiA(2)))[0].ok, false);
+    responder = 200;
+    assert.equal((await reenviarWebhooks(db, daquiA(4))).length, 0, "a segunda espera é de 5 minutos");
+    assert.equal((await reenviarWebhooks(db, daquiA(8)))[0].ok, true);
+    assert.deepEqual([log().ok, log().attempts, log().next_attempt_at, log().error_message], [1, 3, null, ""]);
+    assert.equal(recebidos.length, 3);
+    assert.equal(new Set(recebidos.map((r) => r.corpo)).size, 1, "mesmo id de evento: quem recebe descarta o repetido");
+    for (const r of recebidos) assert.equal(r.assinatura, `sha256=${signWebhookPayload(segredo, r.corpo, r.hora)}`);
+    assert.equal(new Set(recebidos.map((r) => r.hora)).size, 3, "cada tentativa é assinada na hora dela");
+    assert.equal((await reenviarWebhooks(db, daquiA(9999))).length, 0, "entregue não repete");
+
+    // Nunca responde bem: 6 tentativas em cerca de 15 h e para. 404 conta: é o que o n8n responde com o fluxo desligado.
+    responder = 404;
+    await novoEvento(2);
+    let agora = Date.parse(log().created_at);
+    const esperas = [];
+    while (log().next_attempt_at && esperas.length < 20) {
+      const proxima = Date.parse(log().next_attempt_at);
+      esperas.push(Math.round((proxima - agora) / 60_000));
+      agora = proxima;
+      await reenviarWebhooks(db, new Date(agora));
+    }
+    assert.deepEqual(esperas, [1, 5, 30, 120, 720]);
+    const visto = (await call("GET", `/api/admin/webhooks/${id}/logs`, { as: "gestao" })).json.logs[0];
+    assert.deepEqual([visto.attempts, visto.nextAttemptAt, visto.ok], [6, null, false]);
+
+    // Webhook desligado não acumula para disparar tudo quando religar.
+    await novoEvento(3);
+    await call("PATCH", `/api/admin/webhooks/${id}`, { as: "gestao", body: { active: false } });
+    assert.equal((await reenviarWebhooks(db, daquiA(2))).length, 0);
+    await call("PATCH", `/api/admin/webhooks/${id}`, { as: "gestao", body: { active: true } });
+    assert.equal((await reenviarWebhooks(db, daquiA(9999))).length, 0);
+
+    // O botão Testar mostra o resultado na hora; não volta sozinho depois.
+    await call("POST", `/api/admin/webhooks/${id}/test`, { as: "gestao", body: {} });
+    assert.deepEqual([log().event, log().ok, log().next_attempt_at], ["webhook.test", 0, null]);
+  } finally {
+    await call("DELETE", `/api/admin/webhooks/${id}`, { as: "gestao" });
+    destino.closeAllConnections();
+    destino.close();
+  }
+});
+
+test("Webhook: se o servidor cair no meio do envio, o evento já está marcado para sair de novo", async () => {
+  let destino;
+  const chegou = new Promise((ok) => { destino = http.createServer((_req, res) => ok(res)); });
+  destino.listen(0, "127.0.0.1");
+  await new Promise((r) => destino.once("listening", r));
+  const id = (await call("POST", "/api/admin/webhooks", { as: "gestao", body: { name: "Lento", url: `http://127.0.0.1:${destino.address().port}/`, events: ["patient.created"] } })).json.webhook.id;
+  try {
+    await call("POST", "/api/admin/patients", { as: "gestao", body: { name: "No Meio do Envio", phone: "11933330099" } });
+    const res = await chegou; // saiu daqui e ainda não teve resposta
+    const linha = db.prepare("SELECT * FROM webhook_logs WHERE webhook_id = ?").get(id);
+    assert.deepEqual([linha.ok, linha.attempts], [0, 1]);
+    assert.ok(linha.next_attempt_at);
+    assert.match(linha.request_body, /No Meio do Envio/);
+    res.end("ok");
+  } finally {
+    await call("DELETE", `/api/admin/webhooks/${id}`, { as: "gestao" });
+    destino.closeAllConnections();
+    destino.close();
+  }
+});
+
+// No Windows não existe SIGTERM (kill encerra na hora). O robô do GitHub roda em Linux e cobre.
+test("Desligar: termina o pedido que está no meio, fecha o banco e sai limpo", { skip: process.platform === "win32" }, async () => {
+  const pasta = fs.mkdtempSync(path.join(tmp, "desligar-"));
+  const arquivo = path.join(pasta, "db.sqlite");
+  const livre = net.createServer().listen(0, "127.0.0.1");
+  await new Promise((r) => livre.once("listening", r));
+  const porta = livre.address().port;
+  await new Promise((r) => livre.close(r));
+
+  const { processo, saiu } = await ligarServidor(arquivo, pasta, porta);
+  const corpo = JSON.stringify({ email: "ninguem@teste.com", password: "errada" });
+  const req = http.request({ host: "127.0.0.1", port: porta, path: "/api/auth/login", method: "POST", headers: { "Content-Type": "application/json", "Content-Length": corpo.length } });
+  const resposta = new Promise((ok, falha) => req.once("response", ok).once("error", falha));
+  req.write(corpo.slice(0, 5)); // metade do pedido
+  await new Promise((r) => setTimeout(r, 300));
+  processo.kill("SIGTERM");
+  await new Promise((r) => setTimeout(r, 300));
+  await assert.rejects(fetch(`http://127.0.0.1:${porta}/api/health`), "não aceita pedido novo");
+  req.end(corpo.slice(5));
+  assert.equal((await resposta).statusCode, 401, "o que estava no meio foi respondido");
+  assert.deepEqual(await saiu, { codigo: 0, sinal: null });
+  assert.equal(fs.existsSync(`${arquivo}-wal`), false, "banco fechado: nada pendente fora do arquivo principal");
 });
