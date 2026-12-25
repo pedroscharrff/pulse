@@ -104,17 +104,23 @@ export function audit(db, req, action, { userId, clinicId, status, meta } = {}) 
   }
 }
 
-const SENSITIVE_READ = /\/(patients|records|notes|prontuario)(\/|$)/i;
+// A lista geral de exames fica de fora: a fila recarrega a cada 20 s e não é a leitura de um paciente.
+const SENSITIVE_READ = /\/(patients|records|notes|prontuario|anexos|exames\/[^/]+\/arquivo)(\/|$)/i;
 
 /** Registra toda alteracao no painel e toda leitura de dado de paciente. */
 export function createAuditMiddleware(db) {
   return function auditTrail(req, res, next) {
     const mutating = req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS";
-    const sensitiveRead = req.method === "GET" && SENSITIVE_READ.test(req.path);
+    const sensitiveRead = req.method === "GET" && (SENSITIVE_READ.test(req.path) || Boolean(req.query.patientId));
     if (mutating || sensitiveRead) {
       res.on("finish", () => {
         if (!req.user) return;
-        audit(db, req, mutating ? "admin.write" : "admin.read_patient", { status: res.statusCode });
+        // No arquivo de exame ou anexo o endereço não diz de quem é: a rota informa.
+        const patientId = res.locals.patientId || (sensitiveRead && req.query.patientId);
+        audit(db, req, mutating ? "admin.write" : "admin.read_patient", {
+          status: res.statusCode,
+          meta: patientId ? { patientId: String(patientId).slice(0, 80) } : {},
+        });
       });
     }
     next();

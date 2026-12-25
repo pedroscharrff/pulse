@@ -554,7 +554,42 @@ export function openDatabase(dbPath = process.env.PULSO_DB_PATH || DEFAULT_DB_PA
   // Serviço ligado ao procedimento da tabela SUS (SIGTAP): código de 10 dígitos e o nome oficial.
   ensureColumn(db, "services", "sigtap_code", "TEXT NOT NULL DEFAULT ''");
   ensureColumn(db, "services", "sigtap_name", "TEXT NOT NULL DEFAULT ''");
+  // Webhook que falhou: quantas vezes já foi e quando tentar de novo (NULL = não tenta mais).
+  ensureColumn(db, "webhook_logs", "attempts", "INTEGER NOT NULL DEFAULT 1");
+  ensureColumn(db, "webhook_logs", "next_attempt_at", "TEXT DEFAULT NULL");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_webhook_logs_next ON webhook_logs(next_attempt_at) WHERE next_attempt_at IS NOT NULL");
+  ensureSinalAcompanhaConsulta(db);
   return db;
+}
+
+/**
+ * Consulta cancelada não deixa o sinal "a receber"; se ela volta, a cobrança volta. No banco porque são
+ * vários caminhos (agenda, link do paciente, API, prazo vencido). Fica de fora o sinal que o paciente
+ * avisou que pagou ('reported'): alguém precisa conferir e devolver.
+ */
+function ensureSinalAcompanhaConsulta(db) {
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'sinal_cancela_com_consulta'").get()) return;
+  const semCobranca = (linha) => `(${linha}.status = 'cancelled' AND ${linha}.deposit_status <> 'reported')`;
+  db.exec(`
+    BEGIN;
+    CREATE TRIGGER sinal_cancela_com_consulta AFTER UPDATE OF status, deposit_status ON appointments
+    WHEN ${semCobranca("NEW")} AND NOT ${semCobranca("OLD")}
+    BEGIN
+      UPDATE transactions SET status = 'cancelled'
+      WHERE appointment_id = NEW.id AND category = 'sinal_pix' AND status = 'pending';
+    END;
+    CREATE TRIGGER sinal_volta_com_consulta AFTER UPDATE OF status, deposit_status ON appointments
+    WHEN ${semCobranca("OLD")} AND NOT ${semCobranca("NEW")} AND NEW.deposit_status <> 'paid'
+    BEGIN
+      UPDATE transactions SET status = 'pending'
+      WHERE appointment_id = NEW.id AND category = 'sinal_pix' AND status = 'cancelled';
+    END;
+    -- Uma vez só, ao criar os gatilhos: as que já estavam canceladas com o sinal em aberto.
+    UPDATE transactions SET status = 'cancelled'
+    WHERE category = 'sinal_pix' AND status = 'pending'
+      AND appointment_id IN (SELECT a.id FROM appointments a WHERE ${semCobranca("a")});
+    COMMIT;
+  `);
 }
 
 function ensureColumn(db, tableName, columnName, columnDef) {

@@ -772,6 +772,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     if (!hasClinicalAccess(req)) return deny(res, "O resultado do exame é visto pela equipe clínica.");
     const e = getExam(req);
     if (!e || !e.file_path) return res.status(404).json({ error: "Sem arquivo.", code: "NOT_FOUND" });
+    res.locals.patientId = e.patient_id;
     const root = path.resolve(examesDir);
     const fp = path.resolve(e.file_path);
     if (!fp.startsWith(root + path.sep) || !fs.existsSync(fp)) return res.status(404).json({ error: "Arquivo não encontrado.", code: "NOT_FOUND" });
@@ -835,6 +836,7 @@ export function createFilaRouter(db, { requireAuth, activeClinic, examesDir, ai 
     if (!hasClinicalAccess(req)) return deny(res, "Anexos do atendimento são vistos pela equipe clínica.");
     const a = getAnexo(req);
     if (!a) return res.status(404).json({ error: "Anexo não encontrado.", code: "NOT_FOUND" });
+    res.locals.patientId = a.patient_id;
     const root = path.resolve(anexosRoot);
     const fp = path.resolve(a.file_path);
     if (!fp.startsWith(root + path.sep) || !fs.existsSync(fp)) return res.status(404).json({ error: "Arquivo não encontrado.", code: "NOT_FOUND" });

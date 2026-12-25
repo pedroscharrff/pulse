@@ -22,6 +22,8 @@ import { createPublicRouter, expirarReservas, findClinicBySlugOrDefault } from "
 import { createSusAdminRouter } from "./routes-sus.mjs";
 import { createWhatsAppAdminRouter, createWhatsAppWebhookRouter } from "./routes-whatsapp.mjs";
 import { createWhatsAppService } from "./whatsapp.mjs";
+import { sessaoGravada } from "./whatsapp-auth.mjs";
+import { reenviarWebhooks } from "./webhooks.mjs";
 import { createAiService } from "./ai.mjs";
 import { createAtendimentoService } from "./atendimento.mjs";
 import { seedDatabase } from "./seed.mjs";
@@ -233,17 +235,37 @@ if (isDirectRun) {
   const port = Number(process.env.PORT || 4320);
   const host = process.env.HOST || "127.0.0.1";
   const { app, db, wa } = createApp();
-  const expirar = () => {
+  const aCadaMinuto = () => {
     try {
       expirarReservas(db);
     } catch (err) {
       console.error("Reservas sem sinal: não foi possível expirar agora.", err);
     }
+    reenviarWebhooks(db).catch((err) => console.error("Webhooks: não foi possível reenviar agora.", err));
   };
-  expirar();
-  setInterval(expirar, 60_000);
-  app.listen(port, host, () => {
+  aCadaMinuto();
+  const relogio = setInterval(aCadaMinuto, 60_000);
+  const server = app.listen(port, host, () => {
     console.log(`Pulso rodando em http://${host}:${port}`);
     wa.resumeSavedSessions().catch(() => {});
   });
+
+  // Deploy ou Ctrl+C: para de aceitar pedido novo, termina os que estão no meio e fecha o banco.
+  let encerrando = false;
+  const encerrar = async (sinal) => {
+    if (encerrando) return;
+    encerrando = true;
+    console.log(`Pulso encerrando (${sinal})...`);
+    setTimeout(() => process.exit(1), 7000).unref(); // o Docker mata em 10 s
+    clearInterval(relogio);
+    // Conexão que o navegador deixa aberta depois da resposta também precisa cair, senão segura o fechamento.
+    setInterval(() => server.closeIdleConnections(), 100);
+    await new Promise((fechou) => server.close(fechou));
+    await wa.shutdown();
+    await sessaoGravada();
+    db.close();
+    process.exit(0);
+  };
+  process.on("SIGTERM", encerrar);
+  process.on("SIGINT", encerrar);
 }

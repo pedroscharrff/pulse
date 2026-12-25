@@ -297,16 +297,12 @@ export function expirarReservas(db, now = new Date()) {
   const cancelar = db.prepare(
     "UPDATE appointments SET status = 'cancelled', deposit_status = 'expired', notes = ?, updated_at = ? WHERE id = ?",
   );
-  const cancelarSinal = db.prepare(
-    "UPDATE transactions SET status = 'cancelled' WHERE appointment_id = ? AND category = 'sinal_pix' AND status = 'pending'",
-  );
   db.exec("BEGIN IMMEDIATE");
   try {
     for (const r of vencidas) {
       const prazo = toSaoPauloIso(r.hold_expires_at);
       const linha = `[${nowIso.slice(0, 16)}] Reserva expirada: sinal não pago até ${prazo.slice(8, 10)}/${prazo.slice(5, 7)} às ${prazo.slice(11, 16)}.`;
       cancelar.run(r.notes ? `${r.notes}\n${linha}` : linha, nowIso, r.id);
-      cancelarSinal.run(r.id);
     }
     db.exec("COMMIT");
   } catch (err) {
@@ -334,19 +330,9 @@ export function reabrirReserva(db, appt) {
   if (!prof || !isProfessionalSlotFree(db, clinic, prof, appt.starts_at, appt.duration_min).ok) {
     return { ok: false, reaberta: false };
   }
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    db.prepare(
-      "UPDATE appointments SET status = 'scheduled', deposit_status = 'pending', hold_expires_at = NULL, updated_at = ? WHERE id = ?",
-    ).run(new Date().toISOString(), appt.id);
-    db.prepare(
-      "UPDATE transactions SET status = 'pending' WHERE appointment_id = ? AND category = 'sinal_pix' AND status = 'cancelled'",
-    ).run(appt.id);
-    db.exec("COMMIT");
-  } catch (err) {
-    db.exec("ROLLBACK");
-    throw err;
-  }
+  db.prepare(
+    "UPDATE appointments SET status = 'scheduled', deposit_status = 'pending', hold_expires_at = NULL, updated_at = ? WHERE id = ?",
+  ).run(new Date().toISOString(), appt.id);
   dispatchWebhookEvent(db, appt.clinic_id, "appointment.updated", { appointment_id: appt.id, status: "scheduled" }).catch(() => {});
   return { ok: true, reaberta: true };
 }
