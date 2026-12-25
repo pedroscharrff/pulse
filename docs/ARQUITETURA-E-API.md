@@ -19,11 +19,13 @@ pulso/
 ├── docs/                    # Documentação completa e prints reais do produto
 ├── public/                  # Ativos públicos (imagens clínicas, favicon)
 ├── scripts/
-│   └── run-tests.mjs        # Suíte automatizada (10 grupos de testes E2E e unitários)
+│   ├── run-tests.mjs        # Suíte principal (E2E e unitários)
+│   └── regressoes.test.mjs  # Testes de regressão (banco próprio, sem a tabela do SUS)
 ├── server/
 │   ├── index.mjs            # Entrada Express 5, middlewares, montagem de rotas e SPA fallback
 │   ├── db.mjs               # Schema SQLite multi-clínica e helpers de query
 │   ├── seed.mjs             # Seed realista com 2 clínicas demo prontas
+│   ├── erros.mjs            # Resposta de erro e registro no log (todo erro 500 passa por aqui)
 │   ├── auth.mjs             # Autenticação com cookie HttpOnly e proteção de rotas
 │   ├── pix.mjs              # Gerador de payload BR Code EMVCo + CRC16-CCITT + QR Code
 │   ├── ics.mjs              # Gerador de arquivos .ics padrão RFC 5545
@@ -44,6 +46,9 @@ pulso/
 ---
 
 ## Mapa de Rotas da API
+
+### Erros
+Toda resposta de erro traz `error` (texto para a pessoa) e, em geral, `code`. Em falha interna (500) vem também `errorId`, o mesmo código gravado no log do servidor junto com a rota e a causa.
 
 ### Saúde
 - `GET /api/health` — status do servidor e dos bancos.
@@ -96,6 +101,6 @@ pulso/
 | `npm run typecheck` | Valida tipos TypeScript (`tsc --noEmit`) |
 | `npm run build` | Gera bundle de produção com splitting em `dist/` |
 | `npm start` | Inicia servidor Express 5 na porta `4320` (configurável via `PORT`) |
-| `npm test` | Executa os 10 testes automatizados (`scripts/run-tests.mjs`) |
+| `npm test` | Executa `scripts/run-tests.mjs` e `scripts/regressoes.test.mjs` (no GitHub, a cada pull request) |
 | `docker build -t pulso .` | Empacota a aplicação para VPS / Dokploy |
 

@@ -7,7 +7,9 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
+import express from "express";
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pulso-regressao-"));
 process.env.PULSO_SECRET_KEY_FILE = path.join(tmp, ".secret.key");
@@ -16,10 +18,12 @@ process.env.PULSO_SUS_DB_PATH = path.join(tmp, "sus.sqlite");
 const { createApp } = await import("../server/index.mjs");
 const { closeSusDatabase, extractBdsiaPackage } = await import("../server/datasus.mjs");
 const { hashPassword } = await import("../server/db.mjs");
+const { responderErro } = await import("../server/erros.mjs");
 const { expirarReservas, prazoDoSinal } = await import("../server/routes-public.mjs");
 
 const SLUG = "dra-helena-vilar"; // clínica de exemplo (cli_helena)
 let db, server, base;
+const logado = []; // o que o servidor mandou para o log de erros
 const cookies = {};
 
 async function call(method, url, { body, as } = {}) {
@@ -67,7 +71,7 @@ before(async () => {
     examesDir: path.join(tmp, "exames"),
     midiaDir: path.join(tmp, "midia"),
     publicRateLimit: semLimite,
-    silent: true,
+    log: { error: (...partes) => logado.push(partes.join(" ")) },
   });
   db = criado.db;
   server = criado.app.listen(0, "127.0.0.1");
@@ -567,5 +571,127 @@ test("DATASUS: extrai o 7z de dentro do .exe com o programa certo deste sistema"
     assert.equal(fs.readFileSync(path.join(pacote.extractDir, "a.dbf"), "utf8").trim(), "dado");
   } finally {
     pacote.cleanup();
+  }
+});
+
+/** Roda fn com todo SQL que contém o trecho falhando, no banco da clínica e no do SUS. */
+async function comBancoFalhando(trecho, fn) {
+  const original = DatabaseSync.prototype.prepare;
+  DatabaseSync.prototype.prepare = function (sql) {
+    if (sql.includes(trecho)) throw new Error("disk I/O error");
+    return original.call(this, sql);
+  };
+  try {
+    return await fn();
+  } finally {
+    DatabaseSync.prototype.prepare = original;
+  }
+}
+
+test("Erro 500: o log diz a rota e a causa, a tela mostra só o código, e nenhum dado do paciente é gravado", async () => {
+  const antes = { ...db.prepare("SELECT pix_key, pix_key_type FROM clinics WHERE id = 'cli_helena'").get() };
+  const startsAt = await livre();
+  logado.length = 0;
+  db.prepare("UPDATE clinics SET pix_key = '123', pix_key_type = 'cpf' WHERE id = 'cli_helena'").run();
+  try {
+    const r = await reservar("Paciente Sigiloso", "5511977776666", { startsAt });
+    assert.equal(r.status, 500);
+    assert.match(r.reserva.errorId, /^[0-9a-f]{8}$/);
+    assert.equal(r.reserva.error, `Erro interno no servidor. Código do erro: ${r.reserva.errorId}.`);
+    assert.equal(logado.length, 1, logado.join("\n"));
+    assert.ok(logado[0].startsWith(`[erro 500] ${r.reserva.errorId} `));
+    assert.match(logado[0], / POST \/api\/public\/clinic\/:slug\/book /);
+    assert.match(logado[0], /Chave Pix CPF invalida[\s\S]*pix\.mjs:\d+/, "a causa e a linha do código");
+    assert.doesNotMatch(logado[0], /Sigiloso|977776666/);
+  } finally {
+    db.prepare("UPDATE clinics SET pix_key = ?, pix_key_type = ? WHERE id = 'cli_helena'").run(antes.pix_key, antes.pix_key_type);
+  }
+});
+
+test("Erro 500: as rotas que tratavam o erro sozinhas também registram, sem token nem busca", async () => {
+  const chaveApi = (await call("POST", "/api/admin/api-keys", { as: "gestao", body: { name: "Teste de erro", scopes: ["read", "write"] } })).json.apiKey;
+  const casos = [
+    // [método, endereço, rota esperada no log, SQL que falha, quem chama, corpo]
+    ["GET", "/api/public/confirm/token-secreto-123?q=Maria", "/api/public/confirm/:token", "confirm_token"],
+    ["GET", "/api/public/confirm/token-secreto-123/", "/api/public/confirm/:token", "confirm_token"],
+    ["GET", "/api/admin/patients?q=Maria", "/api/admin/patients", "wa_last_message_at", "gestao"],
+    ["GET", "/api/admin/sus/status", "/api/admin/sus/status", "sus_", "gestao"],
+    ["GET", "/api/admin/sus/clinica", "/api/admin/sus/clinica", "FROM services", "gestao"],
+    ["POST", "/api/admin/whatsapp/departments", "/api/admin/whatsapp/departments", "INTO wa_departments", "gestao", { name: "Maria" }],
+    ["POST", "/api/admin/recovery/actions", "/api/admin/recovery/actions", "INTO recovery_actions", "gestao", { patientId: "pac_erro", queueType: "overdue_return", outcome: "recovered", notes: "Maria" }],
+    ["POST", "/api/admin/finance/transactions", "/api/admin/finance/transactions", "INTO transactions", "gestao", { type: "income", description: "Maria", amountCents: 1000, method: "dinheiro", status: "paid" }],
+    ["POST", "/api/admin/finance/pix-charge", "/api/admin/finance/pix-charge", "INTO transactions", "gestao", { description: "Maria", amountCents: 1000 }],
+    ["POST", "/api/v1/pix/charge", "/api/v1/pix/charge", "INTO transactions", "api", { description: "Maria", amountCents: 1000 }],
+    ["POST", "/api/v1/appointments", "/api/v1/appointments", "INTO appointments", "api", { patientName: "Maria", patientPhone: "5511977775555", startsAt: "2031-03-05T10:00:00-03:00" }],
+  ];
+  novoPaciente("pac_erro", "Maria");
+  for (const [metodo, url, rota, sql, as, body] of casos) {
+    logado.length = 0;
+    const r = await comBancoFalhando(sql, async () => {
+      if (as !== "api") return call(metodo, url, { as, body });
+      const res = await fetch(base + url, { method: metodo, headers: { "Content-Type": "application/json", "X-API-Key": chaveApi }, body: JSON.stringify(body) });
+      const text = await res.text();
+      return { status: res.status, text, json: JSON.parse(text) };
+    });
+    assert.equal(r.status, 500, `${url}: ${r.text}`);
+    assert.ok(r.json.error.endsWith(`Código do erro: ${r.json.errorId}.`), r.text);
+    assert.doesNotMatch(r.text, /disk I\/O/, "a causa técnica fica no servidor");
+    assert.equal(logado.length, 1, `${url}: ${logado.join("\n")}`);
+    assert.ok(logado[0].includes(`${r.json.errorId} `) && logado[0].includes(` ${metodo} ${rota} clinica=`), logado[0].split("\n")[0]);
+    assert.match(logado[0], /disk I\/O error\n\s+at /);
+    assert.doesNotMatch(logado[0], /token-secreto|Maria/);
+  }
+});
+
+test("Erro 500: pedido errado do cliente não vai para o log", async () => {
+  logado.length = 0;
+  assert.equal((await call("GET", "/api/nao-existe")).status, 404);
+  assert.equal((await call("GET", "/api/admin/patients")).status, 401);
+  assert.equal((await call("POST", "/api/admin/finance/pix-charge", { as: "gestao", body: { amountCents: 1 } })).status, 400);
+  const quebrado = await fetch(`${base}/api/auth/login`, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{senha" });
+  assert.equal(quebrado.status, 400);
+  assert.deepEqual(logado, []);
+});
+
+test("Erro 500: página do site, causa original e resposta que já tinha começado", async () => {
+  const mini = express();
+  const linhas = [];
+  mini.locals.log = { error: (linha) => linhas.push(linha) };
+  mini.get("/confirmar/:token", () => { throw new Error("falhou", { cause: new Error("ECONNREFUSED 10.0.0.1") }); });
+  mini.get("/api/pela-metade", (_req, res) => { res.write("{"); throw new Error("no meio"); });
+  mini.get("/api/recusado", () => { throw Object.assign(new Error("Só o dono."), { status: 403, code: "OWNER_ONLY" }); });
+  mini.use("/api/antes", () => { throw new Error("no middleware"); });
+  mini.use((err, _req, res, _next) => responderErro(res, err));
+  const s = mini.listen(0, "127.0.0.1");
+  await new Promise((r) => s.once("listening", r));
+  const url = `http://127.0.0.1:${s.address().port}`;
+  try {
+    const pagina = await fetch(`${url}/confirmar/token-secreto-123`);
+    assert.equal(pagina.status, 500);
+    assert.match(pagina.headers.get("content-type"), /text\/plain/);
+    assert.match(await pagina.text(), /^Erro interno no servidor\. Código do erro: [0-9a-f]{8}\.$/);
+    assert.match(linhas[0], /GET \/confirmar\/:token clinica=-[\s\S]*causa: Error: ECONNREFUSED/);
+
+    await assert.rejects(fetch(`${url}/api/pela-metade`).then((r) => r.text()), "a conexão cai: ninguém recebe meia resposta como se fosse boa");
+    assert.match(linhas[1], /no meio/);
+
+    const recusado = await fetch(`${url}/api/recusado`);
+    assert.equal(recusado.status, 403);
+    assert.deepEqual(await recusado.json(), { error: "Só o dono.", code: "OWNER_ONLY" });
+
+    assert.equal((await fetch(`${url}/api/antes/token-secreto-123`)).status, 500);
+    assert.match(linhas[2], /GET \/api\/antes\/… clinica=-/);
+    assert.equal(linhas.length, 3);
+    assert.doesNotMatch(linhas.join("\n"), /token-secreto/);
+  } finally {
+    s.closeAllConnections();
+    s.close();
+  }
+});
+
+test("Erro 500: nenhuma rota responde 500 por conta própria (use responderErro)", () => {
+  const pasta = new URL("../server/", import.meta.url);
+  for (const arquivo of fs.readdirSync(pasta).filter((f) => f.endsWith(".mjs") && f !== "erros.mjs")) {
+    assert.doesNotMatch(fs.readFileSync(new URL(arquivo, pasta), "utf8"), /status\(500\)|\|\| 500\)/, arquivo);
   }
 });

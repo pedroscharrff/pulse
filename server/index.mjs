@@ -25,6 +25,7 @@ import { createWhatsAppService } from "./whatsapp.mjs";
 import { createAiService } from "./ai.mjs";
 import { createAtendimentoService } from "./atendimento.mjs";
 import { seedDatabase } from "./seed.mjs";
+import { responderErro } from "./erros.mjs";
 import { createPrimeiroAcessoRouter, ensurePrimeiroAcessoSchema } from "./primeiro-acesso.mjs";
 import {
   assertPublicUrlConfig,
@@ -53,6 +54,7 @@ export function createApp({
   publicRateLimit = createPublicRateLimit(),
   apiV1RateLimit = createApiV1RateLimit(),
   silent = false,
+  log = silent ? {} : console,
   whatsappDir = undefined,
   examesDir = process.env.PULSO_EXAMES_DIR || path.join(PROJECT_ROOT, "data", "exames"),
   midiaDir = process.env.PULSO_MIDIA_DIR || path.join(PROJECT_ROOT, "data", "midia"),
@@ -66,13 +68,14 @@ export function createApp({
   backfillClinicMembers(db);
   ensurePrimeiroAcessoSchema(db);
   ensureMidiaSchema(db);
-  hardenInstallation(db, { log: silent ? {} : console });
-  const wa = createWhatsAppService(db, { ...(whatsappDir ? { dataDir: whatsappDir } : {}), log: silent ? {} : console });
-  const ai = createAiService(db, wa, { log: silent ? {} : console });
+  hardenInstallation(db, { log });
+  const wa = createWhatsAppService(db, { ...(whatsappDir ? { dataDir: whatsappDir } : {}), log });
+  const ai = createAiService(db, wa, { log });
   const team = createAtendimentoService(db, wa, { ai });
 
   const app = express();
   app.disable("x-powered-by");
+  app.locals.log = log;
   app.set("trust proxy", getTrustProxySetting());
 
   app.use(securityHeaders);
@@ -212,22 +215,14 @@ export function createApp({
   }
 
   // Tratamento global de erros
-  app.use((err, req, res, _next) => {
+  app.use((err, _req, res, _next) => {
     if (err && err.type === "entity.parse.failed") {
       return res.status(400).json({
         error: "JSON invalido no corpo da requisicao.",
         code: "INVALID_JSON",
       });
     }
-    const status = Number(err?.status || err?.statusCode) || 500;
-    const isProd = process.env.NODE_ENV === "production";
-    if (req.path.startsWith("/api/")) {
-      return res.status(status).json({
-        error: status >= 500 && isProd ? "Erro interno no servidor." : String(err?.message || "Erro interno."),
-        code: err?.code || "INTERNAL_ERROR",
-      });
-    }
-    return res.status(status).type("text/plain").send("Erro interno no servidor.");
+    return responderErro(res, err);
   });
 
   return { app, db, wa, ai, team };

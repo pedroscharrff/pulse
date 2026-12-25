@@ -70,6 +70,7 @@ Quer só dar uma olhada antes? Abra <http://127.0.0.1:4320/admin?demo> e entre n
 
 ## Atualizações
 
+- **25/12/2026 · Erro agora deixa rastro.** Quando algo falha no servidor, a tela mostra um **código do erro** e o log guarda a causa com o mesmo código ([como achar](#apareceu-um-código-do-erro)). Antes a falha sumia. Os testes também passam a rodar sozinhos no GitHub a cada pull request.
 - **24/12/2026 · Reserva sem sinal agora expira.** Quem agenda pelo site e não paga o sinal em até 24 h (ou até 2 h antes da consulta) perde a reserva, e o horário volta para a agenda. O paciente vê o prazo na tela e avisa com **Já paguei**. Reservas feitas antes da atualização não expiram. O **Baixar sinal** do painel passou a gravar a baixa, e o Pix avisado pelo paciente continua na agenda até a recepção conferir. A pré-triagem só é aceita com a autorização de privacidade marcada.
 - **05/12/2026 · LGPD.** Termos de uso e aviso de privacidade (com link no agendamento, na triagem e no login), **Baixar dados** e **Remover** na ficha do paciente (quem já foi atendido é arquivado e o prontuário fica guardado 20 anos) e consentimento da triagem que não vem mais marcado.
 - **05/12/2026 · Correção de segurança, atualize.** ⚠️ O agendamento pelo site não mexe mais na ficha de quem já é paciente (antes, quem sabia o telefone trocava o nome e via CPF, alergias e remédios no link da triagem). A triagem agora só **soma** alergias e remédios, nunca apaga. A recepção não recebe dado clínico nem na resposta de quando salva a ficha. Os links que vão para o paciente usam o endereço da clínica, não o que vem no pedido (configure `PULSO_PUBLIC_URL` no servidor). Só o dono cria ou tira alguém da gestão. E a **TV da recepção agora abre com um código**: clique em **TV** no painel e use o endereço que aparece (termina em `?k=...`) no aparelho da recepção.
@@ -232,6 +233,16 @@ node scripts/usuario.mjs --email voce@clinica.com --senha 'SenhaNovaForte!2026'
 
 No Docker: `docker exec -it pulso node scripts/usuario.mjs --email voce@clinica.com --senha '...'`.
 
+### Apareceu um código do erro?
+
+Procure o código no log do servidor. Ali estão a hora, a rota e a causa:
+
+```bash
+docker logs pulso 2>&1 | grep -A 12 a1b2c3d4
+```
+
+Sem Docker, o log sai no terminal onde o `npm start` está rodando. O registro não leva o corpo do pedido, o que foi digitado na busca nem o token dos links do paciente.
+
 ## Comandos disponíveis
 
 | Comando | Uso |
@@ -240,7 +251,7 @@ No Docker: `docker exec -it pulso node scripts/usuario.mjs --email voce@clinica.
 | `npm run build` | Gera a interface de produção em `dist/`. |
 | `npm run typecheck` | Verifica os tipos TypeScript sem emitir arquivos. |
 | `npm start` | Inicia o servidor Express e serve a aplicação. |
-| `npm test` | Roda a bateria de testes: Pix, agenda, fila, recepção e caixa, prontuário, SUS, IA e segurança. |
+| `npm test` | Roda a bateria de testes: Pix, agenda, fila, recepção e caixa, prontuário, SUS, IA e segurança. Os 4 testes da tabela do SUS são pulados se ela ainda não foi sincronizada no Radar SUS. No GitHub, roda a cada pull request (`.github/workflows/testes.yml`). |
 
 ## Estrutura do projeto
 
@@ -248,6 +259,7 @@ No Docker: `docker exec -it pulso node scripts/usuario.mjs --email voce@clinica.
 server/                 API, SQLite, regras de negócio e integrações
 server/fila.mjs         Fila do dia, recepção, caixa, exames e tarefas
 server/pix.mjs          Pix EMVCo (payload, CRC16 e QR)
+server/erros.mjs        Resposta de erro e registro no log
 server/datasus.mjs      Base DATASUS/SIGTAP e diferenças do mês
 server/whatsapp.mjs     WhatsApp e conversas
 server/ai.mjs           IA das conversas e do consultório

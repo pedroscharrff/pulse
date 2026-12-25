@@ -1,0 +1,55 @@
+name: Testes
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Pacote oficial da tabela do SUS usado nos testes (data/ não vai para o repositório).
+  PACOTE_SUS: BDSIA202611c.exe
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22 # a mesma da imagem Docker
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+
+      - name: Instalar o bsdtar (abre o pacote do SUS)
+        run: sudo apt-get update -q && sudo apt-get install -yq libarchive-tools
+
+      # Se o FTP do governo estiver fora, só os testes da tabela do SUS são pulados.
+      - uses: actions/cache@v6
+        id: sus
+        with:
+          path: data/datasus/${{ env.PACOTE_SUS }} # o arquivo, não a pasta: download que falhou não vira cache vazio
+          key: datasus-${{ env.PACOTE_SUS }}
+      - name: Baixar a tabela do SUS
+        if: steps.sus.outputs.cache-hit != 'true'
+        continue-on-error: true
+        timeout-minutes: 3
+        run: node -e 'import("./server/datasus.mjs").then((m) => m.downloadRemotePackage(process.env.PACOTE_SUS))'
+      - name: Importar a tabela do SUS
+        run: |
+          if [ -f "data/datasus/$PACOTE_SUS" ]; then
+            node -e 'import("./server/datasus.mjs").then((m) => m.syncDatasusPackage({ source: "local" }))'
+          else
+            echo "::warning::Tabela do SUS indisponível: os testes que dependem dela foram pulados."
+          fi
+
+      - run: npm test

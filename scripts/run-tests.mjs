@@ -45,6 +45,7 @@ import { useEncryptedFileAuthState } from "../server/whatsapp-auth.mjs";
 
 let passed = 0;
 let failed = 0;
+let skipped = 0;
 const failures = [];
 
 async function test(name, fn) {
@@ -119,8 +120,16 @@ await test("ICS RFC 5545: gera evento VCALENDAR valido com resumo e horarios", a
 
 // 2. DATASUS / SIGTAP / DBF / Diff / Anti-Glosa / Simulador Prefeitura
 const susDb = openSusDatabase();
+// A tabela do SUS (120 MB) não vem no repositório: sem ela, os testes que a usam são pulados com aviso.
+const temSus = getSusStatus(susDb).indexed;
+const testSus = temSus
+  ? test
+  : (name) => {
+      skipped++;
+      console.log(`  [PULADO] ${name}: sem a tabela do SUS (sincronize no Radar SUS)`);
+    };
 
-await test("DATASUS: base sus.sqlite indexada com SIGTAP, CID-10, CBOs e 5.722 municipios IBGE", async () => {
+await testSus("DATASUS: base sus.sqlite indexada com SIGTAP, CID-10, CBOs e 5.722 municipios IBGE", async () => {
   const status = getSusStatus(susDb);
   assert.equal(status.indexed, true, "Base sus.sqlite precisa estar indexada");
   assert.ok(status.counts.procedimentosAtual > 4000, "Esperava > 4000 procedimentos vigentes");
@@ -133,7 +142,7 @@ await test("DATASUS: base sus.sqlite indexada com SIGTAP, CID-10, CBOs e 5.722 m
   assert.ok(Array.isArray(localPkgs));
 });
 
-await test("DATASUS Diff: compara 202610 -> 202611 retornando novos, revogados, reajustes e regras", async () => {
+await testSus("DATASUS Diff: compara 202610 -> 202611 retornando novos, revogados, reajustes e regras", async () => {
   const status = getSusStatus(susDb);
   const comps = status.competencias.map((c) => (typeof c === "string" ? c : c.code));
   const from = comps.includes("202610") ? "202610" : comps[1];
@@ -148,7 +157,7 @@ await test("DATASUS Diff: compara 202610 -> 202611 retornando novos, revogados, 
   assert.ok(Array.isArray(diff.mudancasRegras));
 });
 
-await test("DATASUS Validador Anti-Glosa & Simulador de Edital de Prefeitura", async () => {
+await testSus("DATASUS Validador Anti-Glosa & Simulador de Edital de Prefeitura", async () => {
   const found = searchSusCatalog(susDb, { q: "CONSULTA MEDICA", type: "sigtap", limit: 5 });
   const procList = found.procedures || [];
   assert.ok(procList.length > 0, "Busca SIGTAP deveria retornar consultas");
@@ -313,10 +322,12 @@ try {
     assert.equal(pr.json.professional, null);
 
     // Consulta SUS no consultório; recepção fora.
-    assert.equal((await httpJson("/api/admin/sus/cids/I10", { headers: med.H })).status, 200);
     assert.equal((await httpJson("/api/admin/sus/cids/I10", { headers: rec.H })).status, 403);
-    const val = await httpJson("/api/admin/sus/validate", { method: "POST", headers: med.H, body: JSON.stringify({ codigo: "0301010072", idade: 40, sexo: "F" }) });
-    assert.equal(val.status, 200);
+    if (temSus) {
+      assert.equal((await httpJson("/api/admin/sus/cids/I10", { headers: med.H })).status, 200);
+      const val = await httpJson("/api/admin/sus/validate", { method: "POST", headers: med.H, body: JSON.stringify({ codigo: "0301010072", idade: 40, sexo: "F" }) });
+      assert.equal(val.status, 200);
+    }
   });
 
   await test("Recepção recebe: gera Pix da consulta (QR + copia e cola), confirma, recebe em dinheiro e fecha o caixa do dia", async () => {
@@ -2331,7 +2342,7 @@ try {
     assert.equal((await httpJson("/api/admin/reports/month?month=2030-03", { headers: BH })).json.summary.completed, 0);
   });
 
-  await test("Radar SUS da clínica: preço SUS de cada serviço, código que saiu da tabela, preço que caiu, contrato × tabela, selo do menu, só a gestão", async () => {
+  await testSus("Radar SUS da clínica: preço SUS de cada serviço, código que saiu da tabela, preço que caiu, contrato × tabela, selo do menu, só a gestão", async () => {
     const H = { "Content-Type": "application/json", Cookie: ownerCookie };
     const comps = getSusStatus(susDb).competencias.map((c) => (typeof c === "string" ? c : c.code));
     const [latest, previous] = comps;
@@ -2903,7 +2914,7 @@ try {
   try { fs.rmSync(tmpWaDir, { recursive: true, force: true }); } catch {}
 }
 
-console.log(`\nResultado: ${passed} passou, ${failed} falhou.\n`);
+console.log(`\nResultado: ${passed} passou, ${failed} falhou${skipped ? `, ${skipped} pulados` : ""}.\n`);
 if (failed > 0) {
   for (const f of failures) {
     console.error(`DETALHE [${f.name}]:`, f.err);
