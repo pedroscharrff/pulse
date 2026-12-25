@@ -2736,6 +2736,14 @@ export function createAdminRouter(db) {
       clinic.id,
     );
 
+    // Quem lembra o paciente guardou o telefone antigo: sem aviso, o lembrete iria para outra pessoa.
+    if (nextPhone !== current.phone) {
+      const futuras = db
+        .prepare("SELECT id FROM appointments WHERE patient_id = ? AND clinic_id = ? AND status IN ('scheduled', 'confirmed') AND datetime(starts_at) > datetime(?)")
+        .all(current.id, clinic.id, nowIso);
+      for (const { id } of futuras) dispatchWebhookEvent(db, clinic.id, "appointment.updated", { appointmentId: id, patientId: current.id });
+    }
+
     const updated = db.prepare("SELECT * FROM patients WHERE id = ?").get(current.id);
     return res.json({
       patient: {
