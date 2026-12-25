@@ -21,7 +21,7 @@ import {
   TEM_PRONTUARIO,
 } from "./db.mjs";
 import {
-  detectPixKeyType,
+  conferirChavePix,
   generatePixPayload,
   generatePixQr,
   makePixTxid,
@@ -1670,12 +1670,11 @@ export function createGrowthAdminRouter(db) {
     }
 
     const nextPixKey = body.pixKey != null ? String(body.pixKey).trim().slice(0, 140) : clinic.pix_key;
+    // O Estúdio manda a chave em todo salvamento, sem o tipo: se ela não mudou, o tipo escolhido fica.
     const nextPixKeyType =
-      body.pixKeyType != null && String(body.pixKeyType).trim()
-        ? String(body.pixKeyType).trim()
-        : body.pixKey != null
-          ? detectPixKeyType(nextPixKey)
-          : clinic.pix_key_type;
+      body.pixKeyType || nextPixKey !== clinic.pix_key
+        ? conferirChavePix(nextPixKey, String(body.pixKeyType || "").trim())
+        : clinic.pix_key_type;
 
     const nextOpeningHours =
       body.openingHours != null
@@ -2124,7 +2123,7 @@ export function createGrowthAdminRouter(db) {
     const id = makeId("cli");
     const nowIso = new Date().toISOString();
     const pixKey = String(body.pixKey || "").trim();
-    const pixKeyType = body.pixKeyType ? String(body.pixKeyType) : detectPixKeyType(pixKey);
+    const pixKeyType = conferirChavePix(pixKey, body.pixKeyType);
     const city = String(body.city || "São Paulo").trim().slice(0, 80);
     const state = String(body.state || "SP").trim().toUpperCase().slice(0, 2);
 
@@ -2213,7 +2212,7 @@ export function createGrowthAdminRouter(db) {
           ? normalizePhoneDigits(body.phone)
           : source.whatsapp;
     const pixKey = body.pixKey != null && String(body.pixKey).trim() ? String(body.pixKey).trim() : source.pix_key;
-    const pixKeyType = body.pixKey ? detectPixKeyType(pixKey) : source.pix_key_type;
+    const pixKeyType = pixKey === source.pix_key ? source.pix_key_type : conferirChavePix(pixKey);
     const doctorName = String(body.doctorName || "").trim().slice(0, 120);
     const cloneSampleData = body.cloneSampleData !== false;
 

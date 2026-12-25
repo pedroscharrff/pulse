@@ -7,7 +7,7 @@ import {
   Smartphone,
   Trash2,
 } from "lucide-react";
-import { api, type AdminContextResponse } from "../lib/api";
+import { api, ApiError, type AdminContextResponse } from "../lib/api";
 import { navigate } from "../lib/router";
 import { FotosDoSite } from "../components/FotosDoSite";
 
@@ -52,6 +52,7 @@ export const AdminSiteStudio: React.FC<{
   const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop");
   const [previewRev, setPreviewRev] = useState(1);
   const [savedMsg, setSavedMsg] = useState("");
+  const [erro, setErro] = useState("");
   const [saving, setSaving] = useState(false);
 
   const [clinicForm, setClinicForm] = useState({
@@ -113,10 +114,13 @@ export const AdminSiteStudio: React.FC<{
   const handleSaveClinic = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
+    setErro("");
     try {
       await api.growth.updateStudioClinic(clinicForm);
       await loadStudio();
       notifySaved("Landing Page atualizada ao vivo.");
+    } catch (err) {
+      setErro(err instanceof ApiError ? err.message : "Não deu para salvar. Tente de novo.");
     } finally {
       setSaving(false);
     }
@@ -174,6 +178,7 @@ export const AdminSiteStudio: React.FC<{
       </div>
 
       {savedMsg && <div className="p360-feedback-ok">{savedMsg}</div>}
+      {erro && <div className="p360-feedback-err" role="alert">{erro}</div>}
 
       <div className="split-5-7">
         <div className="panel" style={{ padding: 18, display: "grid", gap: 14 }}>

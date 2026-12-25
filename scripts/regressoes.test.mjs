@@ -19,6 +19,7 @@ const { createApp } = await import("../server/index.mjs");
 const { closeSusDatabase, extractBdsiaPackage } = await import("../server/datasus.mjs");
 const { hashPassword } = await import("../server/db.mjs");
 const { responderErro } = await import("../server/erros.mjs");
+const { detectPixKeyType, normalizePixKey } = await import("../server/pix.mjs");
 const { expirarReservas, prazoDoSinal } = await import("../server/routes-public.mjs");
 
 const SLUG = "dra-helena-vilar"; // clínica de exemplo (cli_helena)
@@ -601,7 +602,7 @@ test("Erro 500: o log diz a rota e a causa, a tela mostra só o código, e nenhu
     assert.equal(logado.length, 1, logado.join("\n"));
     assert.ok(logado[0].startsWith(`[erro 500] ${r.reserva.errorId} `));
     assert.match(logado[0], / POST \/api\/public\/clinic\/:slug\/book /);
-    assert.match(logado[0], /Chave Pix CPF invalida[\s\S]*pix\.mjs:\d+/, "a causa e a linha do código");
+    assert.match(logado[0], /Chave Pix CPF inválida[\s\S]*pix\.mjs:\d+/, "a causa e a linha do código");
     assert.doesNotMatch(logado[0], /Sigiloso|977776666/);
   } finally {
     db.prepare("UPDATE clinics SET pix_key = ?, pix_key_type = ? WHERE id = 'cli_helena'").run(antes.pix_key, antes.pix_key_type);
@@ -693,5 +694,87 @@ test("Erro 500: nenhuma rota responde 500 por conta própria (use responderErro)
   const pasta = new URL("../server/", import.meta.url);
   for (const arquivo of fs.readdirSync(pasta).filter((f) => f.endsWith(".mjs") && f !== "erros.mjs")) {
     assert.doesNotMatch(fs.readFileSync(new URL(arquivo, pasta), "utf8"), /status\(500\)|\|\| 500\)/, arquivo);
+  }
+});
+
+test("Chave Pix: o painel recusa a que não funciona, e a antiga continua valendo", async () => {
+  const lida = () => ({ ...db.prepare("SELECT pix_key, pix_key_type FROM clinics WHERE id = 'cli_helena'").get() });
+  const salvar = (body) => call("PUT", "/api/admin/studio/clinic", { as: "gestao", body });
+  const original = lida();
+  const clinicas = () => db.prepare("SELECT COUNT(*) AS n FROM clinics").get().n;
+  const total = clinicas();
+  logado.length = 0;
+  try {
+    for (const [pixKey, pixKeyType] of [
+      ["123", "cpf"],
+      ["1234567890123", "cnpj"],
+      ["99999", "telefone"],
+      ["financeiro", "email"],
+      ["12345678909", "aleatoria"], // esqueceu de trocar o tipo
+      ["123e4567-e89b-12d3-a456", "aleatoria"], // colou pela metade
+      [`${"a".repeat(60)}@clinica.com.br.exemplo.com`, "email"], // passa do limite do Banco Central: sairia cortada
+      ["123", undefined],
+      ["123", "tipo-que-nao-existe"],
+    ]) {
+      const rotulo = `${pixKey} ${pixKeyType}`;
+      const r = await salvar({ pixKey, pixKeyType, name: "Não pode salvar pela metade" });
+      assert.equal(r.status, 400, rotulo);
+      assert.equal(r.json.code, "INVALID_PIX_KEY", rotulo);
+      assert.match(r.json.error, /^Chave Pix .*inválida/, rotulo);
+      assert.deepEqual(lida(), original, rotulo);
+      const nova = { name: "Clínica Chave Ruim", pixKey, pixKeyType };
+      assert.equal((await call("POST", "/api/admin/agency/clinics", { as: "gestao", body: nova })).status, 400, rotulo);
+    }
+    assert.equal((await call("POST", "/api/admin/agency/clinics/clone", { as: "gestao", body: { name: "Cópia Chave Ruim", pixKey: "123" } })).status, 400);
+    assert.equal((await salvar({ pixKeyType: "cpf" })).status, 400, "só o tipo, que não combina com a chave salva");
+    assert.equal(clinicas(), total, "nenhuma clínica criada com chave ruim");
+    assert.notEqual(db.prepare("SELECT name FROM clinics WHERE id = 'cli_helena'").get().name, "Não pode salvar pela metade");
+    assert.deepEqual(logado, [], "engano de quem digita não é erro do servidor");
+
+    for (const [pixKey, pixKeyType, tipo] of [
+      ["123.456.789-09", "cpf", "cpf"],
+      ["38.492.014/0001-85", "cnpj", "cnpj"],
+      ["11988887777", "telefone", "telefone"],
+      ["financeiro@clinica.com.br", "email", "email"],
+      ["123e4567-e89b-12d3-a456-426614174000", "aleatoria", "aleatoria"],
+      ["12345678909", undefined, "cpf"],
+      ["11988887777", undefined, "telefone"],
+      ["", undefined, "aleatoria"], // tirar a chave continua possível
+    ]) {
+      const rotulo = `${pixKey} ${pixKeyType}`;
+      assert.equal((await salvar({ pixKey, pixKeyType })).status, 200, rotulo);
+      assert.deepEqual(lida(), { pix_key: pixKey, pix_key_type: tipo }, rotulo);
+    }
+  } finally {
+    db.prepare("UPDATE clinics SET pix_key = ?, pix_key_type = ? WHERE id = 'cli_helena'").run(original.pix_key, original.pix_key_type);
+  }
+});
+
+test("Chave Pix: salvar o texto do site não troca o tipo da chave nem trava por causa dela", async () => {
+  const lida = () => ({ ...db.prepare("SELECT pix_key, pix_key_type FROM clinics WHERE id = 'cli_helena'").get() });
+  const original = lida();
+  try {
+    // DDD 11 + celular que por acaso fecha como CPF: só o tipo escolhido pela pessoa diz o que é.
+    for (const chave of [{ pix_key: "11988887777", pix_key_type: "telefone" }, { pix_key: "11900000083", pix_key_type: "telefone" }, { pix_key: "123", pix_key_type: "cpf" }]) {
+      db.prepare("UPDATE clinics SET pix_key = ?, pix_key_type = ? WHERE id = 'cli_helena'").run(chave.pix_key, chave.pix_key_type);
+      const r = await call("PUT", "/api/admin/studio/clinic", { as: "gestao", body: { tagline: "Texto novo", pixKey: chave.pix_key } });
+      assert.equal(r.status, 200, r.text);
+      assert.deepEqual(lida(), chave);
+    }
+  } finally {
+    db.prepare("UPDATE clinics SET pix_key = ?, pix_key_type = ? WHERE id = 'cli_helena'").run(original.pix_key, original.pix_key_type);
+  }
+});
+
+test("Chave Pix: celular sem parênteses não é confundido com CPF", () => {
+  for (const [chave, tipo, noPix] of [
+    ["11988887777", "telefone", "+5511988887777"],
+    ["(11) 98888-7777", "telefone", "+5511988887777"],
+    ["55999998888", "telefone", "+5555999998888"],
+    ["12345678909", "cpf", "12345678909"],
+    ["529.982.247-25", "cpf", "52998224725"],
+  ]) {
+    assert.equal(detectPixKeyType(chave), tipo, chave);
+    assert.equal(normalizePixKey(chave).key, noPix, chave);
   }
 });
