@@ -78,6 +78,9 @@ export const AdminAgency: React.FC<{
   // Novo Webhook
   const [whName, setWhName] = useState("");
   const [whUrl, setWhUrl] = useState("");
+  const [whSecret, setWhSecret] = useState("");
+  const [whEvents, setWhEvents] = useState("appointment.*");
+  const [newSecret, setNewSecret] = useState("");
 
   const loadAll = useCallback(async () => {
     const [cRes, kRes, wRes] = await Promise.all([
@@ -149,26 +152,40 @@ export const AdminAgency: React.FC<{
   const handleCreateWebhook = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!whName.trim() || !whUrl.trim()) return;
-    await api.growth.createWebhook({
-      name: whName.trim(),
-      url: whUrl.trim(),
-      events: ["appointment.created", "appointment.confirmed", "pix.paid", "proposal.accepted"],
-      active: true,
-    });
-    setWhName("");
-    setWhUrl("");
-    await loadAll();
-    setFeedback("Webhook criado com assinatura HMAC-SHA256.");
+    setFeedback("");
+    setErro("");
+    setNewSecret("");
+    try {
+      const res = await api.growth.createWebhook({
+        name: whName.trim(),
+        url: whUrl.trim(),
+        secret: whSecret.trim(),
+        events: [whEvents],
+        active: true,
+      });
+      // Segredo criado aqui: quem recebe precisa dele para conferir a assinatura.
+      if (!whSecret.trim()) setNewSecret((res.webhook as { secret: string }).secret);
+      setWhName("");
+      setWhUrl("");
+      setWhSecret("");
+      await loadAll();
+      setFeedback("Webhook criado. Use Testar disparo para conferir.");
+    } catch (err) {
+      setErro(err instanceof Error ? err.message : "Não foi possível criar o webhook.");
+    }
   };
 
   const handleTestWebhook = async (id: string) => {
-    const res = await api.growth.testWebhook(id);
-    await loadAll();
-    setFeedback(
-      res.ok
-        ? `Webhook testado com sucesso (HTTP ${res.statusCode || 200}).`
-        : `Teste finalizado: ${String(res.error || "endpoint indisponível")}`,
-    );
+    setFeedback("");
+    setErro("");
+    try {
+      const { delivery } = await api.growth.testWebhook(id);
+      await loadAll();
+      if (delivery.ok) setFeedback(`Webhook testado com sucesso (HTTP ${delivery.statusCode}).`);
+      else setErro(`O teste não foi aceito: ${delivery.errorMessage}.${delivery.statusCode === 401 ? " Confira o segredo." : ""}`);
+    } catch (err) {
+      setErro(err instanceof Error ? err.message : "Não foi possível testar o webhook.");
+    }
   };
 
   const copyText = (id: string, value: string) => {
@@ -433,10 +450,42 @@ export const AdminAgency: React.FC<{
                 required
               />
             </div>
+            <div>
+              <label className="field-label" htmlFor="wh-secret">Segredo</label>
+              <input
+                id="wh-secret"
+                className="input mono"
+                placeholder="Vazio cria um"
+                value={whSecret}
+                onChange={(e) => setWhSecret(e.target.value)}
+                maxLength={160}
+                autoComplete="off"
+              />
+            </div>
+            <div>
+              <label className="field-label" htmlFor="wh-events">Eventos</label>
+              <select id="wh-events" className="input" value={whEvents} onChange={(e) => setWhEvents(e.target.value)}>
+                <option value="appointment.*">Só consultas</option>
+                <option value="*">Todos</option>
+              </select>
+            </div>
             <button type="submit" className="btn btn-primary">
               <Plus size={15} /> Adicionar
             </button>
           </form>
+
+          {newSecret && (
+            <div className="p360-feedback-ok" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+              <div>
+                <strong>Copie o segredo agora (exibido uma única vez):</strong>{" "}
+                <code className="mono">{newSecret}</code>
+              </div>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => copyText("newsecret", newSecret)}>
+                {copiedId === "newsecret" ? <Check size={14} /> : <Copy size={14} />}
+                Copiar
+              </button>
+            </div>
+          )}
 
           <div style={{ display: "grid", gap: 10 }}>
             {webhooks.map((w) => (
