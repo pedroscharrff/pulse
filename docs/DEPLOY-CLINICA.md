@@ -45,8 +45,8 @@ Uma instância do Pulso por clínica: um container, um volume, um banco. Marque 
 ## 6. WhatsApp e integração
 
 - [ ] Conexão de WhatsApp testada **só com o número de teste (cobaia)**, nunca com o número comercial real.
-- [ ] Integração com o whaticketv2: chave `pls_` gerada em Agência & API e salva no card do Pulso em Integrações. Webhook cadastrado no Pulso com a URL e o segredo mostrados no card, eventos `appointment.*`.
-- [ ] Lembrete de consulta ligado só depois de testar com o cobaia.
+- [ ] Integração com o whaticketv2: chave `pls_` gerada em Agência & API e salva no card do Pulso em Integrações. Webhook cadastrado no Pulso (Agência & API → Webhooks) com a URL e o **segredo** mostrados no card, em **Só consultas**. **Testar disparo** tem que responder HTTP 200; 401 é segredo errado.
+- [ ] Lembrete de consulta ligado no whaticketv2 (Integrações → Pulso) só depois de testar com o cobaia: marcar, remarcar e cancelar uma consulta dele. Vale para consulta marcada ou alterada depois de ligar; as que já estavam na agenda não ganham lembrete.
 
 ## 7. LGPD
 

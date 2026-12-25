@@ -61,7 +61,7 @@ async function tentarEntrega(db, webhook, log, { timeoutMs = 5000, insistir, now
   const espera = insistir ? ESPERAS_MIN[attempts - 1] : undefined;
   const nextAttemptAt = espera ? new Date(now.getTime() + espera * 60_000).toISOString() : null;
   // Marca a próxima antes de enviar: se o servidor cair no meio, o evento não se perde.
-  db.prepare("UPDATE webhook_logs SET attempts = ?, next_attempt_at = ? WHERE id = ?").run(attempts, nextAttemptAt, log.id);
+  db.prepare("UPDATE webhook_logs SET attempts = ?, next_attempt_at = ?, request_body = ? WHERE id = ?").run(attempts, nextAttemptAt, log.request_body, log.id);
 
   // Assinatura com a hora desta tentativa: quem recebe recusa assinatura velha.
   const timestamp = new Date().toISOString();
@@ -128,6 +128,17 @@ async function tentarEntrega(db, webhook, log, { timeoutMs = 5000, insistir, now
   };
 }
 
+/**
+ * Corpo do reenvio: mesmo evento e mesmo id, com a consulta como está agora. Com os dados da hora
+ * da falha, um "consulta marcada" atrasado recriaria o lembrete de uma consulta já cancelada.
+ */
+function corpoDoReenvio(db, { clinic_id, request_body }) {
+  const envelope = safeJsonParse(request_body, null);
+  const appointment = envelope?.data?.appointment && appointmentWebhookBlock(db, clinic_id, envelope.data.appointment);
+  if (!appointment) return request_body;
+  return JSON.stringify({ ...envelope, data: { ...envelope.data, appointment } });
+}
+
 /** Reenvia as entregas que falharam e já esperaram o bastante. Usa o endereço e o segredo atuais. */
 export async function reenviarWebhooks(db, now = new Date()) {
   // Webhook desligado: o que estava na fila morre com ele, em vez de sair tudo de uma vez ao religar.
@@ -140,7 +151,9 @@ export async function reenviarWebhooks(db, now = new Date()) {
     `)
     .all(now.toISOString());
   return Promise.all(
-    vencidas.map((l) => tentarEntrega(db, { id: l.webhook_id, clinic_id: l.clinic_id, url: l.url, secret: l.secret }, l, { insistir: true, now })),
+    vencidas.map((l) =>
+      tentarEntrega(db, { id: l.webhook_id, clinic_id: l.clinic_id, url: l.url, secret: l.secret }, { ...l, request_body: corpoDoReenvio(db, l) }, { insistir: true, now }),
+    ),
   );
 }
 
@@ -205,7 +218,8 @@ export function dispatchWebhookEvent(db, clinicId, event, payload) {
 
   const matching = hooks.filter((hook) => {
     const events = safeJsonParse(hook.events_json, ["*"]);
-    return Array.isArray(events) && (events.includes("*") || events.includes(event));
+    // "*" é tudo; "appointment.*" é tudo de consulta, inclusive os eventos que vierem a existir.
+    return Array.isArray(events) && events.some((e) => e === event || (String(e).endsWith("*") && event.startsWith(e.slice(0, -1))));
   });
 
   if (matching.length === 0) return Promise.resolve([]);

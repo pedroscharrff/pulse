@@ -2205,7 +2205,7 @@ export const api = {
         method: "DELETE",
       }),
     testWebhook: (id: string) =>
-      request<Record<string, unknown>>(`/api/admin/webhooks/${encodeURIComponent(id)}/test`, {
+      request<{ delivery: { ok: boolean; statusCode: number | null; errorMessage: string } }>(`/api/admin/webhooks/${encodeURIComponent(id)}/test`, {
         method: "POST",
       }),
     listWebhookLogs: (id?: string) =>

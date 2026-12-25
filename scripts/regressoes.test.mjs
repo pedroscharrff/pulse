@@ -958,6 +958,80 @@ test("Webhook: entrega que falha é refeita com o mesmo evento, até dar certo o
   }
 });
 
+test("Webhook: quem lembra o paciente da consulta recebe toda mudança, e o reenvio leva a consulta como está agora", async () => {
+  const recebidos = [];
+  let responder = 200;
+  const destino = http.createServer((req, res) => {
+    let corpo = "";
+    req.on("data", (b) => (corpo += b));
+    req.on("end", () => {
+      recebidos.push({ ...JSON.parse(corpo), corpo, hora: req.headers["x-pulso-timestamp"], assinatura: req.headers["x-pulso-signature"] });
+      res.writeHead(responder).end("ok");
+    });
+  });
+  destino.listen(0, "127.0.0.1");
+  await new Promise((r) => destino.once("listening", r));
+  const secret = "segredo-gerado-por-quem-recebe";
+  const criado = await call("POST", "/api/admin/webhooks", { as: "gestao", body: { name: "Lembrete", url: `http://127.0.0.1:${destino.address().port}/`, secret, events: ["appointment.*"] } });
+  const id = criado.json.webhook.id;
+  const daquiA = (min) => new Date(Date.now() + min * 60_000);
+  const emAndamento = () => db.prepare("SELECT 1 FROM webhook_logs WHERE webhook_id = ? AND status_code IS NULL").get(id);
+  /** Faz a mudança e devolve o que chegou do outro lado. */
+  const recebe = async (mudar) => {
+    const antes = recebidos.length;
+    const r = await mudar();
+    for (let i = 0; i < 300 && (recebidos.length === antes || emAndamento()); i++) await new Promise((ok) => setTimeout(ok, 10));
+    assert.equal(recebidos.length, antes + 1);
+    return { ...recebidos.at(-1), r };
+  };
+  const link = (reserva, body) => call("POST", `/api/public/confirm/${reserva.appointment.confirmToken}`, { body });
+  const status = (reserva, s) => call("POST", `/api/admin/appointments/${reserva.appointment.id}/status`, { as: "gestao", body: { status: s } });
+  const visto = (e) => [e.event, e.data.appointment.status, e.data.appointment.starts_at];
+  try {
+    const marcada = await recebe(() => reservar("Lembrete Um", "11922220001"));
+    const { reserva, startsAt } = marcada.r;
+    assert.deepEqual(visto(marcada), ["appointment.created", "scheduled", startsAt]);
+    assert.equal(marcada.data.appointment.patient.phone.slice(-11), "11922220001");
+    assert.equal(marcada.assinatura, `sha256=${signWebhookPayload(secret, marcada.corpo, marcada.hora)}`);
+    assert.deepEqual(visto(await recebe(() => link(reserva, { action: "confirm" }))), ["appointment.confirmed", "confirmed", startsAt]);
+    const novoHorario = await livre(consulta(reserva).professional_id);
+    assert.notEqual(novoHorario, startsAt);
+    assert.deepEqual(visto(await recebe(() => link(reserva, { action: "reschedule", startsAt: novoHorario }))), ["appointment.rescheduled", "confirmed", novoHorario]);
+    assert.deepEqual(visto(await recebe(() => link(reserva, { action: "cancel" }))), ["appointment.cancelled", "cancelled", novoHorario]);
+    assert.deepEqual(visto(await recebe(() => status(reserva, "scheduled"))), ["appointment.scheduled", "scheduled", novoHorario]);
+    await recebe(() => status(reserva, "cancelled"));
+
+    // "appointment.*" é só consulta: paciente novo não sai para quem não pediu.
+    const antes = recebidos.length;
+    await call("POST", "/api/admin/patients", { as: "gestao", body: { name: "Não Interessa", phone: "11922220009" } });
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM webhook_logs WHERE webhook_id = ? AND event = 'patient.created'").get(id).n, 0);
+    assert.equal(recebidos.length, antes);
+
+    // O aviso de consulta marcada falhou; quando sai de novo, ela já foi cancelada ou remarcada.
+    for (const [mudanca, body, esperado] of [
+      ["cancelada", { action: "cancel" }, "cancelled"],
+      ["remarcada", { action: "reschedule" }, "confirmed"],
+    ]) {
+      responder = 500;
+      const falhou = await recebe(() => reservar(`Reenvio ${mudanca}`, mudanca === "cancelada" ? "11922220002" : "11922220003"));
+      responder = 200;
+      if (body.action === "reschedule") body.startsAt = await livre(consulta(falhou.r.reserva).professional_id);
+      await recebe(() => link(falhou.r.reserva, body));
+      const reenviado = await recebe(() => reenviarWebhooks(db, daquiA(2)));
+      const agora = consulta(falhou.r.reserva);
+      assert.equal(reenviado.id, falhou.id, "mesmo evento");
+      assert.deepEqual(visto(reenviado), ["appointment.created", esperado, agora.starts_at], mudanca);
+      assert.equal(reenviado.data.starts_at, falhou.data.starts_at, "o resto do evento conta o que aconteceu na hora");
+      assert.equal(reenviado.assinatura, `sha256=${signWebhookPayload(secret, reenviado.corpo, reenviado.hora)}`);
+      assert.equal(db.prepare("SELECT request_body FROM webhook_logs WHERE webhook_id = ? AND request_body LIKE ?").get(id, `%${falhou.id}%`).request_body, reenviado.corpo, "o log mostra o que saiu");
+    }
+  } finally {
+    await call("DELETE", `/api/admin/webhooks/${id}`, { as: "gestao" });
+    destino.closeAllConnections();
+    destino.close();
+  }
+});
+
 test("Webhook: se o servidor cair no meio do envio, o evento já está marcado para sair de novo", async () => {
   let destino;
   const chegou = new Promise((ok) => { destino = http.createServer((_req, res) => ok(res)); });
