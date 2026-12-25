@@ -4,10 +4,10 @@ import { conversationScope } from "./atendimento.mjs";
 import { recordRecoveryAction } from "./routes-growth.mjs";
 import { generatePixPayload, makePixTxid } from "./pix.mjs";
 import { audit, origemDoPainel } from "./security.mjs";
+import { responderErro } from "./erros.mjs";
 
 function sendError(res, err, fallback = "Erro no WhatsApp.") {
-  const status = Number(err?.status) || 500;
-  return res.status(status).json({ error: status >= 500 ? fallback : err.message, code: err?.code || "WHATSAPP_ERROR" });
+  return responderErro(res, err, fallback, "WHATSAPP_ERROR");
 }
 
 function formatContact(c) {
@@ -732,7 +732,7 @@ export function createWhatsAppWebhookRouter(db, wa) {
       const received = wa.ingestWebhook(clinicId, req.body || {});
       return res.json({ ok: true, received });
     } catch (err) {
-      return res.status(500).json({ error: "Erro ao processar webhook." });
+      return sendError(res, err, "Erro ao processar webhook.");
     }
   });
 

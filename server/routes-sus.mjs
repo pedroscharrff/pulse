@@ -1,5 +1,6 @@
 import express from "express";
 import { createActiveClinicMiddleware, createRequireAuth } from "./auth.mjs";
+import { responderErro } from "./erros.mjs";
 import { buildClinicSusRadar } from "./sus-clinica.mjs";
 import {
   GRUPOS_SIGTAP,
@@ -35,7 +36,7 @@ export function createSusAdminRouter(
     try {
       res.json(buildClinicSusRadar(db, getSus(), req.clinic.id));
     } catch (err) {
-      res.status(500).json({ error: err.message || "Não foi possível ler a tabela SUS.", code: "SUS_CLINIC_ERROR" });
+      responderErro(res, err, "Não foi possível ler a tabela SUS.", "SUS_CLINIC_ERROR");
     }
   });
 
@@ -49,10 +50,7 @@ export function createSusAdminRouter(
         grupos: Object.entries(GRUPOS_SIGTAP).map(([code, label]) => ({ code, label })),
       });
     } catch (err) {
-      res.status(500).json({
-        error: err.message || "Falha ao ler status da base DATASUS.",
-        code: "SUS_STATUS_ERROR",
-      });
+      responderErro(res, err, "Não foi possível ler a tabela SUS.", "SUS_STATUS_ERROR");
     }
   });
 

@@ -11,6 +11,7 @@ import {
   getMembershipRole,
 } from "./auth.mjs";
 import { audit, origemDoPainel } from "./security.mjs";
+import { responderErro } from "./erros.mjs";
 import {
   hashSecret,
   makeId,
@@ -20,7 +21,7 @@ import {
   TEM_PRONTUARIO,
 } from "./db.mjs";
 import {
-  detectPixKeyType,
+  conferirChavePix,
   generatePixPayload,
   generatePixQr,
   makePixTxid,
@@ -1184,7 +1185,7 @@ export function createGrowthAdminRouter(db) {
     try {
       return res.status(201).json({ action: recordRecoveryAction(db, req.clinic, req.body || {}) });
     } catch (err) {
-      return res.status(Number(err.status) || 500).json({ error: err.message, code: err.code || "RECOVERY_ERROR" });
+      return responderErro(res, err, "Não foi possível registrar o contato.", "RECOVERY_ERROR");
     }
   });
 
@@ -1468,7 +1469,7 @@ export function createGrowthAdminRouter(db) {
         pixQrDataUrl,
       });
     } catch (err) {
-      return res.status(500).json({ error: err?.message || "Erro ao criar lançamento." });
+      return responderErro(res, err, "Não foi possível criar o lançamento. Se for Pix, confira a chave Pix da clínica.");
     }
   });
 
@@ -1484,7 +1485,7 @@ export function createGrowthAdminRouter(db) {
         whatsappUrl: result.whatsappUrl,
       });
     } catch (err) {
-      return res.status(500).json({ error: err?.message || "Erro ao gerar cobrança Pix." });
+      return responderErro(res, err, "Não foi possível gerar a cobrança. Confira a chave Pix da clínica.");
     }
   });
 
@@ -1669,12 +1670,11 @@ export function createGrowthAdminRouter(db) {
     }
 
     const nextPixKey = body.pixKey != null ? String(body.pixKey).trim().slice(0, 140) : clinic.pix_key;
+    // O Estúdio manda a chave em todo salvamento, sem o tipo: se ela não mudou, o tipo escolhido fica.
     const nextPixKeyType =
-      body.pixKeyType != null && String(body.pixKeyType).trim()
-        ? String(body.pixKeyType).trim()
-        : body.pixKey != null
-          ? detectPixKeyType(nextPixKey)
-          : clinic.pix_key_type;
+      body.pixKeyType || nextPixKey !== clinic.pix_key
+        ? conferirChavePix(nextPixKey, String(body.pixKeyType || "").trim())
+        : clinic.pix_key_type;
 
     const nextOpeningHours =
       body.openingHours != null
@@ -2123,7 +2123,7 @@ export function createGrowthAdminRouter(db) {
     const id = makeId("cli");
     const nowIso = new Date().toISOString();
     const pixKey = String(body.pixKey || "").trim();
-    const pixKeyType = body.pixKeyType ? String(body.pixKeyType) : detectPixKeyType(pixKey);
+    const pixKeyType = conferirChavePix(pixKey, body.pixKeyType);
     const city = String(body.city || "São Paulo").trim().slice(0, 80);
     const state = String(body.state || "SP").trim().toUpperCase().slice(0, 2);
 
@@ -2212,7 +2212,7 @@ export function createGrowthAdminRouter(db) {
           ? normalizePhoneDigits(body.phone)
           : source.whatsapp;
     const pixKey = body.pixKey != null && String(body.pixKey).trim() ? String(body.pixKey).trim() : source.pix_key;
-    const pixKeyType = body.pixKey ? detectPixKeyType(pixKey) : source.pix_key_type;
+    const pixKeyType = pixKey === source.pix_key ? source.pix_key_type : conferirChavePix(pixKey);
     const doctorName = String(body.doctorName || "").trim().slice(0, 120);
     const cloneSampleData = body.cloneSampleData !== false;
 
@@ -2473,7 +2473,7 @@ export function createGrowthAdminRouter(db) {
       db.exec("COMMIT");
     } catch (err) {
       db.exec("ROLLBACK");
-      return res.status(500).json({ error: err?.message || "Erro ao clonar clínica demonstrativa." });
+      return responderErro(res, err, "Não foi possível criar a cópia da clínica.");
     }
     // Cópia de uma clínica pronta: já nasce configurada, sem o assistente de primeiro acesso.
     db.prepare("UPDATE clinics SET onboarding_done_at = ? WHERE id = ?").run(new Date().toISOString(), newClinicId);
@@ -3339,7 +3339,7 @@ export function createPublicApiV1Router(db) {
       void dispatchWebhookEvent(db, clinic.id, "appointment.created", payload);
       return res.status(201).json({ appointment: payload });
     } catch (err) {
-      return res.status(500).json({ error: err?.message || "Erro ao agendar via API v1." });
+      return responderErro(res, err, "Não foi possível agendar.");
     }
   });
 
@@ -3529,7 +3529,7 @@ export function createPublicApiV1Router(db) {
         whatsappUrl: result.whatsappUrl,
       });
     } catch (err) {
-      return res.status(500).json({ error: err?.message || "Erro ao gerar cobrança Pix via API v1." });
+      return responderErro(res, err, "Não foi possível gerar a cobrança. Confira a chave Pix da clínica.");
     }
   });
 

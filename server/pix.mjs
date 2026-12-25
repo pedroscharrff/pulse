@@ -15,22 +15,27 @@ export function sanitizeAscii(value, maxLen = 25, fallback = "") {
   return out.slice(0, maxLen);
 }
 
+const CHAVE_ALEATORIA = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function cpfConfere(digits) {
+  const dv = (n) => ([...digits.slice(0, n)].reduce((soma, d, i) => soma + d * (n + 1 - i), 0) * 10) % 11 % 10;
+  return dv(9) === Number(digits[9]) && dv(10) === Number(digits[10]);
+}
+
 /**
  * Detecta o tipo da chave Pix a partir do valor informado.
  */
 export function detectPixKeyType(rawKey) {
   const value = String(rawKey || "").trim();
   if (!value) return "aleatoria";
-  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)) {
-    return "aleatoria";
-  }
+  if (CHAVE_ALEATORIA.test(value)) return "aleatoria";
   if (value.includes("@")) return "email";
   if (value.startsWith("+")) return "telefone";
   const digits = value.replace(/\D/g, "");
   if (digits.length === 14) return "cnpj";
   if (digits.length === 11) {
-    if (/[()\s]/.test(value) && digits[2] === "9") return "telefone";
-    return "cpf";
+    // Celular e CPF têm 11 dígitos: DDD + 9 que não fecha como CPF é celular.
+    return digits[2] === "9" && (/[()\s]/.test(value) || !cpfConfere(digits)) ? "telefone" : "cpf";
   }
   if (digits.length === 10) return "telefone";
   return "aleatoria";
@@ -55,26 +60,45 @@ export function normalizePixKey(rawKey, keyTypeHint) {
   if (keyType === "cpf") {
     const digits = value.replace(/\D/g, "");
     if (digits.length !== 11) {
-      throw new Error("Chave Pix CPF invalida: informe 11 digitos.");
+      throw new Error("Chave Pix CPF inválida: informe os 11 dígitos.");
     }
     return { key: digits, keyType };
   }
   if (keyType === "cnpj") {
     const digits = value.replace(/\D/g, "");
     if (digits.length !== 14) {
-      throw new Error("Chave Pix CNPJ invalida: informe 14 digitos.");
+      throw new Error("Chave Pix CNPJ inválida: informe os 14 dígitos.");
     }
     return { key: digits, keyType };
   }
   if (keyType === "telefone") {
     const digits = value.replace(/\D/g, "");
     if (digits.length < 10 || digits.length > 13) {
-      throw new Error("Chave Pix telefone invalida.");
+      throw new Error("Chave Pix de telefone inválida: informe o DDD e o número.");
     }
     const withCountry = digits.startsWith("55") && digits.length >= 12 ? digits : "55" + digits;
     return { key: "+" + withCountry, keyType };
   }
   return { key: value.slice(0, 77), keyType: "aleatoria" };
+}
+
+/**
+ * Confere a chave antes de salvar: a que o gerador recusa derruba todo agendamento com sinal, e a que
+ * nenhum banco reconhece gera um QR que ninguém paga. Devolve o tipo; vazia é permitida (sem Pix).
+ */
+export function conferirChavePix(rawKey, keyTypeHint) {
+  const value = String(rawKey || "").trim();
+  if (!value) return "aleatoria";
+  try {
+    const { key, keyType } = normalizePixKey(value, keyTypeHint);
+    const formato = { email: /^[^\s@]+@[^\s@]+\.[^\s@]+$/, aleatoria: CHAVE_ALEATORIA }[keyType];
+    if (value.length > 77 || (formato && !formato.test(key))) {
+      throw new Error("Chave Pix inválida: confira o tipo e se ela está completa, igual ao app do banco.");
+    }
+    return keyType;
+  } catch (err) {
+    throw Object.assign(err, { status: 400, code: "INVALID_PIX_KEY" });
+  }
 }
 
 /**
