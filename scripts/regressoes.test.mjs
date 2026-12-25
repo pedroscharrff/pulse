@@ -1001,6 +1001,26 @@ test("Webhook: quem lembra o paciente da consulta recebe toda mudança, e o reen
     assert.deepEqual(visto(await recebe(() => status(reserva, "scheduled"))), ["appointment.scheduled", "scheduled", novoHorario]);
     await recebe(() => status(reserva, "cancelled"));
 
+    // Telefone corrigido na ficha: avisa as consultas que ainda vão acontecer, e só elas.
+    const { r: futura } = await recebe(() => reservar("Troca Telefone", "11922220004"));
+    const pid = consulta(futura.reserva).patient_id;
+    const ficha = (body) => call("PATCH", `/api/admin/patients/${pid}`, { as: "gestao", body });
+    const copiar = (novo, campos) => {
+      const linha = { ...consulta(futura.reserva), id: novo, confirm_token: null, triage_token: null, ...campos };
+      db.prepare(`INSERT INTO appointments (${Object.keys(linha)}) VALUES (${Object.keys(linha).map(() => "?")})`).run(...Object.values(linha));
+    };
+    copiar("apt_tel_passada", { starts_at: "2020-01-02T09:00:00-03:00", ends_at: "2020-01-02T09:30:00-03:00" });
+    copiar("apt_tel_cancelada", { status: "cancelled" });
+    const trocou = await recebe(() => ficha({ phone: "(11) 92222-0005" }));
+    assert.equal(trocou.r.status, 200, trocou.r.text);
+    assert.deepEqual(visto(trocou), ["appointment.updated", "scheduled", futura.startsAt]);
+    assert.equal(trocou.data.appointment.id, futura.reserva.appointment.id);
+    assert.equal(trocou.data.appointment.patient.phone.slice(-11), "11922220005");
+    const parado = recebidos.length;
+    await ficha({ phone: "11922220005", notes: "mesmo telefone" });
+    await ficha({ notes: "sem mexer no telefone" });
+    assert.equal(db.prepare("SELECT COUNT(*) AS n FROM webhook_logs WHERE webhook_id = ?").get(id).n, parado, "telefone igual não avisa");
+
     // "appointment.*" é só consulta: paciente novo não sai para quem não pediu.
     const antes = recebidos.length;
     await call("POST", "/api/admin/patients", { as: "gestao", body: { name: "Não Interessa", phone: "11922220009" } });
