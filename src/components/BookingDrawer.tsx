@@ -224,6 +224,7 @@ export const BookingDrawer: React.FC<BookingDrawerProps> = ({
   const [bookedResult, setBookedResult] = useState<PublicBookResponse | null>(null);
   const [pixCopied, setPixCopied] = useState<boolean>(false);
   const [confirmLinkCopied, setConfirmLinkCopied] = useState<boolean>(false);
+  const [pixAviso, setPixAviso] = useState<{ fase: "" | "enviando" | "ok" | "erro"; texto: string }>({ fase: "", texto: "" });
 
   const bodyScrollRef = useRef<HTMLDivElement | null>(null);
   const todayStr = useMemo(() => getSaoPauloTodayStr(), [open]);
@@ -529,6 +530,17 @@ export const BookingDrawer: React.FC<BookingDrawerProps> = ({
     }
   };
 
+  const handleAvisarPix = async () => {
+    if (!bookedResult) return;
+    setPixAviso({ fase: "enviando", texto: "" });
+    try {
+      await api.pub.postConfirm(bookedResult.appointment.confirmToken, { action: "declare_pix" });
+      setPixAviso({ fase: "ok", texto: "Aviso enviado. A recepção confere o Pix e seu horário fica guardado." });
+    } catch (err) {
+      setPixAviso({ fase: "erro", texto: err instanceof Error ? err.message : "Não foi possível avisar agora. Tente de novo." });
+    }
+  };
+
   const handleCopyConfirmLink = async () => {
     if (!bookedResult?.links?.confirmUrl) return;
     const fullUrl = `${window.location.origin}${bookedResult.links.confirmUrl}`;
@@ -542,6 +554,7 @@ export const BookingDrawer: React.FC<BookingDrawerProps> = ({
   const handleStartAnother = () => {
     setBookedResult(null);
     setPixCopied(false);
+    setPixAviso({ fase: "", texto: "" });
     setConfirmLinkCopied(false);
     setSelectedSlot(null);
     setConflictNotice("");
@@ -1234,6 +1247,31 @@ export const BookingDrawer: React.FC<BookingDrawerProps> = ({
                       </>
                     )}
                   </button>
+
+                  {pixAviso.fase !== "ok" && (
+                    <>
+                      {bookedResult.appointment.depositDueAt && (
+                        <p className="cl-bk-pix-meta">
+                          Pague até <strong>{formatFriendlyDateTime(bookedResult.appointment.depositDueAt)}</strong> e
+                          toque em “Já paguei”. Sem isso, o horário é liberado.
+                        </p>
+                      )}
+                      <button
+                        type="button"
+                        className="cl-sec cl-bk-copy-btn"
+                        disabled={pixAviso.fase === "enviando"}
+                        onClick={() => void handleAvisarPix()}
+                      >
+                        {pixAviso.fase === "enviando" ? (
+                          <Loader2 size={18} className="cl-spin" aria-hidden="true" />
+                        ) : (
+                          <CheckCircle2 size={18} strokeWidth={2} aria-hidden="true" />
+                        )}
+                        <span>Já paguei, avisar a recepção</span>
+                      </button>
+                    </>
+                  )}
+                  <p className="cl-bk-pix-meta" role="status">{pixAviso.texto}</p>
                 </div>
               )}
 

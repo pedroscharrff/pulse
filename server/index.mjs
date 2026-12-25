@@ -18,7 +18,7 @@ import { createClinicalRedactor, createFilaRouter } from "./fila.mjs";
 import { backfillClinicMembers, getDb, openDatabase } from "./db.mjs";
 import { createAdminRouter } from "./routes-admin.mjs";
 import { createGrowthAdminRouter, createPublicApiV1Router } from "./routes-growth.mjs";
-import { createPublicRouter, findClinicBySlugOrDefault } from "./routes-public.mjs";
+import { createPublicRouter, expirarReservas, findClinicBySlugOrDefault } from "./routes-public.mjs";
 import { createSusAdminRouter } from "./routes-sus.mjs";
 import { createWhatsAppAdminRouter, createWhatsAppWebhookRouter } from "./routes-whatsapp.mjs";
 import { createWhatsAppService } from "./whatsapp.mjs";
@@ -237,7 +237,16 @@ const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === fileURL
 if (isDirectRun) {
   const port = Number(process.env.PORT || 4320);
   const host = process.env.HOST || "127.0.0.1";
-  const { app, wa } = createApp();
+  const { app, db, wa } = createApp();
+  const expirar = () => {
+    try {
+      expirarReservas(db);
+    } catch (err) {
+      console.error("Reservas sem sinal: não foi possível expirar agora.", err);
+    }
+  };
+  expirar();
+  setInterval(expirar, 60_000);
   app.listen(port, host, () => {
     console.log(`Pulso rodando em http://${host}:${port}`);
     wa.resumeSavedSessions().catch(() => {});

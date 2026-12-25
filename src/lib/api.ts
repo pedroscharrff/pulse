@@ -449,6 +449,8 @@ export interface PublicBookAppointment {
   priceCents: number;
   depositCents: number;
   depositStatus: string;
+  /** Até quando pagar o sinal; null = a reserva não expira. */
+  depositDueAt: string | null;
   confirmToken: string;
   triageToken: string;
 }
@@ -503,6 +505,7 @@ export interface PublicConfirmResponse {
     depositCents: number;
     depositStatus: string;
     depositPaidAt: string | null;
+    depositDueAt: string | null;
     confirmedAt: string | null;
     triageCompletedAt: string | null;
     confirmToken: string;
@@ -1500,8 +1503,10 @@ export interface AppointmentItem {
   status: AppointmentStatus;
   priceCents: number;
   depositCents: number;
-  depositStatus: "none" | "pending" | "paid" | "refunded" | string;
+  depositStatus: "none" | "pending" | "reported" | "paid" | "expired" | string;
   depositPaidAt: string | null;
+  /** Reserva do site: sem o sinal até aqui, o horário é liberado sozinho. */
+  depositDueAt?: string | null;
   pixTxid: string;
   pixPayload: string;
   confirmToken: string | null;

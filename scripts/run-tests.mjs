@@ -2687,10 +2687,10 @@ try {
     const dump = JSON.stringify(tri.json);
     for (const segredo of ["Dipirona", "Losartana", "111.111.111-11", "Original", "O+"]) assert.ok(!dump.includes(segredo), `triagem vazou ${segredo}`);
     // Formulário vazio não apaga; alergia nova soma; CPF e sangue não são trocados.
-    await httpJson(`/api/public/triage/${tok}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chiefComplaint: "Dor de cabeça", allergies: "", medications: "", cpf: "222.222.222-22", bloodType: "AB-" }) });
+    await httpJson(`/api/public/triage/${tok}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chiefComplaint: "Dor de cabeça", allergies: "", medications: "", cpf: "222.222.222-22", bloodType: "AB-", consentLgpd: true }) });
     let depois = { ...db.prepare("SELECT allergies, medications, cpf, blood_type FROM patients WHERE id = ?").get(pac.id) };
     assert.deepEqual(depois, { allergies: "Dipirona", medications: "Losartana", cpf: "111.111.111-11", blood_type: "O+" });
-    await httpJson(`/api/public/triage/${tok}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chiefComplaint: "Dor de cabeça", allergies: "Penicilina", medications: "nenhum" }) });
+    await httpJson(`/api/public/triage/${tok}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ chiefComplaint: "Dor de cabeça", allergies: "Penicilina", medications: "nenhum", consentLgpd: true }) });
     depois = db.prepare("SELECT allergies, medications FROM patients WHERE id = ?").get(pac.id);
     assert.equal(depois.allergies, "Dipirona; Penicilina");
     assert.equal(depois.medications, "Losartana");

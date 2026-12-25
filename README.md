@@ -70,6 +70,7 @@ Quer só dar uma olhada antes? Abra <http://127.0.0.1:4320/admin?demo> e entre n
 
 ## Atualizações
 
+- **24/12/2026 · Reserva sem sinal agora expira.** Quem agenda pelo site e não paga o sinal em até 24 h (ou até 2 h antes da consulta) perde a reserva, e o horário volta para a agenda. O paciente vê o prazo na tela e avisa com **Já paguei**. Reservas feitas antes da atualização não expiram. O **Baixar sinal** do painel passou a gravar a baixa, e o Pix avisado pelo paciente continua na agenda até a recepção conferir. A pré-triagem só é aceita com a autorização de privacidade marcada.
 - **05/12/2026 · LGPD.** Termos de uso e aviso de privacidade (com link no agendamento, na triagem e no login), **Baixar dados** e **Remover** na ficha do paciente (quem já foi atendido é arquivado e o prontuário fica guardado 20 anos) e consentimento da triagem que não vem mais marcado.
 - **05/12/2026 · Correção de segurança, atualize.** ⚠️ O agendamento pelo site não mexe mais na ficha de quem já é paciente (antes, quem sabia o telefone trocava o nome e via CPF, alergias e remédios no link da triagem). A triagem agora só **soma** alergias e remédios, nunca apaga. A recepção não recebe dado clínico nem na resposta de quando salva a ficha. Os links que vão para o paciente usam o endereço da clínica, não o que vem no pedido (configure `PULSO_PUBLIC_URL` no servidor). Só o dono cria ou tira alguém da gestão. E a **TV da recepção agora abre com um código**: clique em **TV** no painel e use o endereço que aparece (termina em `?k=...`) no aparelho da recepção.
 - **05/12/2026 · Primeira versão. 🫀** O Pulso sai do forno: agenda com sinal no Pix, recepção que recebe no Pix (QR na hora), no dinheiro (com troco) ou no cartão e fecha o caixa do dia, fila com chamada na TV por voz, prontuário com CID-10, SIGTAP e corpo 3D com zoom onde você aponta, WhatsApp com IA, financeiro, CRM, relatórios, contratos, Radar SUS e o site da clínica. Vem muito mais por aí.
@@ -82,7 +83,7 @@ Sistema de gestão para clínicas particulares e credenciadas ao SUS. Junta o si
 
 ## O que o sistema reúne
 
-- **Site da clínica e agendamento:** página pronta com fotos, serviços e horários livres. O paciente marca sozinho e paga o sinal no Pix; horário ocupado é recusado.
+- **Site da clínica e agendamento:** página pronta com fotos, serviços e horários livres. O paciente marca sozinho e paga o sinal no Pix; horário ocupado é recusado e reserva sem sinal expira sozinha.
 - **Agenda Blindada:** dia e semana, encaixes, bloqueios, confirmação e reagendamento pelo link do paciente.
 - **Recepção e caixa:** fila do dia, chegada, Pix com QR e copia e cola gerado na hora, dinheiro com troco, cartão, e o caixa de hoje separado por forma de pagamento.
 - **Fila e TV:** chamada na TV da recepção com voz em português, sala de espera ao vivo e prioridade por risco. A TV abre com um código secreto no link: clique em **TV** no painel e use esse endereço no aparelho.
@@ -274,7 +275,7 @@ Dados de saúde são **dados sensíveis** pela LGPD. A clínica que instala o Pu
 - **[Termos de uso](./TERMOS-DE-USO.md)** do software, em `/termos-de-uso.html`.
 - **Cópia dos dados (art. 18):** na ficha do paciente, a gestão clica em **Baixar dados** e recebe um arquivo com cadastro, consultas, prontuário, exames, pagamentos e conversas.
 - **Saída do cadastro:** **Remover** na ficha. Quem já foi atendido é **arquivado** (some das listas e do CRM, e o prontuário fica guardado 20 anos, como manda a Lei 13.787/2018). Quem nunca foi atendido é apagado de verdade.
-- **Consentimento sem caixa marcada:** na triagem o paciente marca sozinho que leu o aviso.
+- **Consentimento sem caixa marcada:** na triagem o paciente marca sozinho que leu o aviso; sem isso, o servidor não grava nada.
 - **Registro de acessos:** login, exportação, remoção e mudanças sensíveis ficam no registro de auditoria.
 - **Cada um vê o seu:** recepção sem prontuário, TV só com primeiro nome e inicial, link de triagem secreto.
 

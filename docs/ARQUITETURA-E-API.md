@@ -51,9 +51,12 @@ pulso/
 ### API Pública (`server/routes-public.mjs`, montada em `/api/public`)
 - `GET /clinics` · `GET /clinic` · `GET /clinic/:slug` — dados públicos da clínica.
 - `GET /clinic/:slug/slots` — cálculo de horários disponíveis (respeitando expediente, agendamentos e bloqueios).
-- `POST /clinic/:slug/book` — criação de agendamento com prevenção de double-booking (`409`) e geração de sinal Pix.
+- `POST /clinic/:slug/book` — criação de agendamento com prevenção de double-booking (`409`) e geração de sinal Pix. `depositDueAt` traz até quando pagar.
+  - **Reserva sem sinal expira.** O prazo é de 24 h e termina no máximo 2 h antes da consulta (com menos de 1 h para pagar, não expira). Vencido, o servidor cancela a consulta (`depositStatus: "expired"`), cancela a cobrança, libera o horário e dispara `appointment.cancelled` com `reason`. A checagem roda ao ligar e a cada minuto.
+  - Só vale para reserva feita pelo site com Pix gerado. Não expira quem avisou que pagou, confirmou presença, já teve baixa ou foi alterado pela equipe ou pela API.
+  - Pix que aparece depois do prazo (aviso do paciente ou baixa da recepção) devolve a reserva se o horário ainda estiver livre; senão, `409 RESERVATION_EXPIRED`.
 - `GET/POST /confirm/:token` — visualização e confirmação/reagendamento 1-clique.
-- `GET/POST /triage/:token` — formulário de pré-triagem digital.
+- `GET/POST /triage/:token` — formulário de pré-triagem digital. O envio exige `consentLgpd: true`; sem isso, `400 CONSENT_REQUIRED` e nada é gravado.
 - `GET/POST /proposal/:token` — proposta de tratamento online com aceite e Pix.
 - `GET /appointment/:token/ics` — download de convite de agenda `.ics`.
 - `GET /tv/:slug` — estado ao vivo da fila e chamada atual para o Modo TV.

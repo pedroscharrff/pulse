@@ -36,6 +36,7 @@ import {
   api,
   formatCurrency,
   formatDateBr,
+  formatTimeBr,
   type AdminContextResponse,
   type AppointmentItem,
   type AppointmentKind,
@@ -210,6 +211,15 @@ function minutesSinceIso(isoStr: string | null): string {
   const m = diff % 60;
   return m > 0 ? `há ${h}h${String(m).padStart(2, "0")}` : `há ${h}h`;
 }
+
+/** Falta a recepção dar baixa: o paciente não pagou ou avisou que pagou. */
+const sinalEmAberto = (a: AppointmentItem) => a.depositCents > 0 && ["pending", "reported"].includes(a.depositStatus);
+
+const SINAL_LABEL: Record<string, string> = {
+  paid: "Pago",
+  reported: "Paciente avisou que pagou",
+  expired: "Não pago no prazo",
+};
 
 function isNoShowRisk(appt: AppointmentItem): boolean {
   if (appt.kind === "block") return false;
@@ -425,8 +435,7 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ ctx, onRefreshGlobal, 
         if (
           a.kind === "block" ||
           a.status === "cancelled" ||
-          a.depositCents <= 0 ||
-          a.depositStatus !== "pending"
+          !sinalEmAberto(a)
         ) {
           return false;
         }
@@ -460,9 +469,7 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ ctx, onRefreshGlobal, 
     const pixPaidCents = active
       .filter((a) => a.depositStatus === "paid")
       .reduce((acc, a) => acc + (a.depositCents || 0), 0);
-    const pixPendingItems = active.filter(
-      (a) => a.depositCents > 0 && a.depositStatus === "pending",
-    );
+    const pixPendingItems = active.filter(sinalEmAberto);
     const pixPendingCents = pixPendingItems.reduce((acc, a) => acc + (a.depositCents || 0), 0);
     const riskItems = active.filter(isNoShowRisk);
     const protectedCount = active.filter(
@@ -1007,7 +1014,7 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ ctx, onRefreshGlobal, 
             {waitingRoom.ordered.map((appt) => {
               const st = STATUS_META[appt.status] || STATUS_META.scheduled;
               const isBusy = busyId === appt.id;
-              const pixPending = !consultorio && appt.depositCents > 0 && appt.depositStatus === "pending";
+              const pixPending = !consultorio && sinalEmAberto(appt);
               const pixPaid = !consultorio && appt.depositCents > 0 && appt.depositStatus === "paid";
 
               return (
@@ -1400,8 +1407,7 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ ctx, onRefreshGlobal, 
                           const risk = isNoShowRisk(appt);
                           const st = STATUS_META[appt.status] || STATUS_META.scheduled;
                           const pixPaid = appt.depositCents > 0 && appt.depositStatus === "paid";
-                          const pixPending =
-                            appt.depositCents > 0 && appt.depositStatus === "pending";
+                          const pixPending = sinalEmAberto(appt);
 
                           // Horário curto: hora e nome na mesma linha, para o nome do paciente nunca sumir.
                           const compact = parseFloat(String(computeCardStyle(appt).height)) < 66;
@@ -1437,9 +1443,9 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ ctx, onRefreshGlobal, 
                                       {!consultorio && pixPending && (
                                         <span
                                           className="ag-mini-badge is-alerta"
-                                          title="Sinal Pix pendente"
+                                          title={appt.depositStatus === "reported" ? "Paciente avisou que pagou" : "Sinal Pix pendente"}
                                         >
-                                          <ShieldAlert size={11} /> Pix pend.
+                                          <ShieldAlert size={11} /> {appt.depositStatus === "reported" ? "Conferir Pix" : "Pix pend."}
                                         </span>
                                       )}
                                       {!consultorio && risk && !pixPending && (
@@ -1525,9 +1531,9 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ ctx, onRefreshGlobal, 
                                     <ShieldCheck size={12} /> Pix pago
                                   </span>
                                 )}
-                                {!consultorio && appt.depositCents > 0 && appt.depositStatus === "pending" && (
+                                {!consultorio && sinalEmAberto(appt) && (
                                   <span className="ag-flag is-alerta">
-                                    <ShieldAlert size={12} /> Pix pendente (
+                                    <ShieldAlert size={12} /> {appt.depositStatus === "reported" ? "Conferir Pix" : "Pix pendente"} (
                                     {formatCurrency(appt.depositCents)})
                                   </span>
                                 )}
@@ -1638,8 +1644,7 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ ctx, onRefreshGlobal, 
                         const isBlock = appt.kind === "block" || appt.status === "blocked";
                         const risk = isNoShowRisk(appt);
                         const pixPaid = !consultorio && appt.depositCents > 0 && appt.depositStatus === "paid";
-                        const pixPending =
-                          !consultorio && appt.depositCents > 0 && appt.depositStatus === "pending";
+                        const pixPending = !consultorio && sinalEmAberto(appt);
                         const st = STATUS_META[appt.status] || STATUS_META.scheduled;
                         return (
                           <button
@@ -2227,8 +2232,8 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ ctx, onRefreshGlobal, 
                   const isBlock = appt.kind === "block" || appt.status === "blocked";
                   const st = STATUS_META[appt.status] || STATUS_META.scheduled;
                   const isBusy = busyId === appt.id;
-                  const pixPending = appt.depositCents > 0 && appt.depositStatus === "pending";
-                  const pixPaid = appt.depositCents > 0 && appt.depositStatus === "paid";
+                  // Reserva expirada também aceita baixa: o Pix pode ter caído depois do prazo.
+                  const pixPending = sinalEmAberto(appt) || (appt.depositCents > 0 && appt.depositStatus === "expired");
 
                   return (
                     <>
@@ -2273,7 +2278,7 @@ export const AdminAgenda: React.FC<AdminAgendaProps> = ({ ctx, onRefreshGlobal, 
                               <dd className="mono">
                                 {formatCurrency(appt.priceCents)}
                                 {appt.depositCents > 0
-                                  ? ` · Sinal ${formatCurrency(appt.depositCents)} (${pixPaid ? "Pago" : "Pendente"})`
+                                  ? ` · Sinal ${formatCurrency(appt.depositCents)} (${SINAL_LABEL[appt.depositStatus] || "Pendente"}${appt.depositDueAt ? `, expira ${formatDateBr(appt.depositDueAt)} às ${formatTimeBr(appt.depositDueAt)}` : ""})`
                                   : " · Sem sinal"}
                               </dd>
                             </div>

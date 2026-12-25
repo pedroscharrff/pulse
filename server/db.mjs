@@ -539,6 +539,9 @@ export function openDatabase(dbPath = process.env.PULSO_DB_PATH || DEFAULT_DB_PA
   ensureColumn(db, "appointments", "started_at", "TEXT DEFAULT NULL");
   ensureColumn(db, "appointments", "finished_at", "TEXT DEFAULT NULL");
   ensureColumn(db, "appointments", "desfecho_json", "TEXT NOT NULL DEFAULT '{}'");
+  // Prazo do sinal na reserva feita pelo site. NULL = não expira (inclui tudo o que já existia).
+  ensureColumn(db, "appointments", "hold_expires_at", "TEXT DEFAULT NULL");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_appointments_hold ON appointments(hold_expires_at) WHERE hold_expires_at IS NOT NULL");
   ensureColumn(db, "clinics", "escuta_inicial", "INTEGER NOT NULL DEFAULT 0");
   ensureColumn(db, "sessions", "last_seen_at", "TEXT DEFAULT NULL");
   ensureColumn(db, "wa_contacts", "ai_paused_until", "TEXT DEFAULT NULL");

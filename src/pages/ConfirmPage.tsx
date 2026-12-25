@@ -377,6 +377,7 @@ export const ConfirmPage: React.FC<ConfirmPageProps> = ({ token }) => {
               ...prev,
               appointment: {
                 ...prev.appointment,
+                status: res.status || prev.appointment.status,
                 depositStatus: res.depositStatus || "reported",
               },
             }
@@ -466,8 +467,9 @@ export const ConfirmPage: React.FC<ConfirmPageProps> = ({ token }) => {
 
   const { appointment, clinic, patient, professional, pix, links } = data;
   const firstName = String(patient.name || "Paciente").trim().split(/\s+/)[0];
-  const st = statusMeta(appointment.status);
   const isCancelled = appointment.status === "cancelled";
+  const isExpired = isCancelled && appointment.depositStatus === "expired";
+  const st = isExpired ? { label: "Reserva expirada", tone: "err" as const } : statusMeta(appointment.status);
   const isFinalized = ["completed", "cancelled", "no_show"].includes(appointment.status);
   const isConfirmed = ["confirmed", "waiting", "called", "in_progress", "completed"].includes(
     appointment.status,
@@ -514,7 +516,9 @@ export const ConfirmPage: React.FC<ConfirmPageProps> = ({ token }) => {
             <p className="cl-pt-eyebrow">Confirmação self-service</p>
             <h1 className="cl-pt-title">Olá, {firstName}.</h1>
             <p className="cl-pt-sub">
-              {isCancelled
+              {isExpired
+                ? "O sinal não foi pago no prazo e o horário foi liberado. Se você já pagou, avise abaixo: se ainda estiver livre, o horário volta para você."
+                : isCancelled
                 ? "Esta consulta está cancelada. Você pode agendar um novo horário direto no site da clínica."
                 : "Confirme sua presença em 1 clique ou troque de horário sem esperar atendimento na recepção."}
             </p>
@@ -697,6 +701,17 @@ export const ConfirmPage: React.FC<ConfirmPageProps> = ({ token }) => {
                     <Calendar size={18} />
                     <span>Agendar novo horário</span>
                   </button>
+                  {isExpired && (
+                    <button
+                      type="button"
+                      className="cl-sec"
+                      disabled={Boolean(actionBusy)}
+                      onClick={() => void handleDeclarePix()}
+                    >
+                      {actionBusy === "declare_pix" ? <Loader2 size={17} className="cl-spin" /> : <CheckCircle2 size={17} />}
+                      <span>Já paguei o Pix</span>
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -965,6 +980,19 @@ export const ConfirmPage: React.FC<ConfirmPageProps> = ({ token }) => {
                       {clinic.depositPolicy ||
                         "O sinal garante sua vaga exclusiva na agenda e é 100% abatido no valor total no dia da consulta."}
                     </p>
+
+                    {appointment.depositDueAt && appointment.status === "scheduled" && appointment.depositStatus === "pending" && (
+                      <div className="cl-pt-banner cl-pt-banner--warn">
+                        <Clock size={18} style={{ flex: "none", marginTop: 2 }} />
+                        <span>
+                          Pague até{" "}
+                          <strong>
+                            {formatDateBr(appointment.depositDueAt)} às {formatTimeBr(appointment.depositDueAt)}
+                          </strong>{" "}
+                          e toque em “Já paguei”. Sem isso, o horário é liberado.
+                        </span>
+                      </div>
+                    )}
 
                     {pix?.qrDataUrl && (
                       <div className="cl-pt-qr-frame">

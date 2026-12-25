@@ -30,6 +30,7 @@ import {
   computeAvailableSlots,
   getSaoPauloTodayDateStr,
   isProfessionalSlotFree,
+  reabrirReserva,
   toSaoPauloIso,
 } from "./routes-public.mjs";
 import { conferirUrlDeWebhook, deliverWebhook, dispatchWebhookEvent } from "./webhooks.mjs";
@@ -3352,6 +3353,9 @@ export function createPublicApiV1Router(db) {
     }
     const nowIso = new Date().toISOString();
     const markDepositPaid = Boolean(req.body?.depositPaid);
+    if (markDepositPaid && !reabrirReserva(db, appt).ok) {
+      return res.status(409).json({ error: "A reserva expirou e o horário não está mais livre.", code: "RESERVATION_EXPIRED" });
+    }
 
     db.prepare(`
       UPDATE appointments
@@ -3366,7 +3370,7 @@ export function createPublicApiV1Router(db) {
     if (markDepositPaid) {
       db.prepare(`
         UPDATE transactions SET status = 'paid', paid_at = COALESCE(paid_at, ?)
-        WHERE appointment_id = ? AND clinic_id = ? AND category = 'sinal_pix' AND status = 'pending'
+        WHERE appointment_id = ? AND clinic_id = ? AND category = 'sinal_pix' AND status != 'paid'
       `).run(nowIso, appt.id, clinic.id);
     }
 
@@ -3448,7 +3452,7 @@ export function createPublicApiV1Router(db) {
     const nowIso = new Date().toISOString();
     db.prepare(`
       UPDATE appointments
-      SET professional_id = ?, starts_at = ?, ends_at = ?, notes = ?, updated_at = ?
+      SET professional_id = ?, starts_at = ?, ends_at = ?, notes = ?, hold_expires_at = NULL, updated_at = ?
       WHERE id = ? AND clinic_id = ?
     `).run(
       prof.id,
