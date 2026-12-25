@@ -809,7 +809,7 @@ export function createGestaoRouter(db) {
         if (day < c.starts_on || (c.ends_on && day > c.ends_on)) throw fail(400, "O atendimento está fora da vigência desse convênio.", "OUT_OF_TERM");
         name = c.client_name;
       }
-      db.prepare("UPDATE appointments SET contract_id = ?, updated_at = ? WHERE id = ?").run(cid, new Date().toISOString(), a.id);
+      db.prepare("UPDATE appointments SET contract_id = ?, hold_expires_at = NULL, updated_at = ? WHERE id = ?").run(cid, new Date().toISOString(), a.id);
       return res.json({ appointmentId: a.id, contractId: cid, payerName: name });
     }),
   );

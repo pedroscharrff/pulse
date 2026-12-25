@@ -16,7 +16,9 @@ import {
 import { generatePixQr } from "./pix.mjs";
 import {
   addDaysToDateStr,
+  depositDueAt,
   getSaoPauloTodayDateStr,
+  reabrirReserva,
   toSaoPauloIso,
 } from "./routes-public.mjs";
 import { dispatchWebhookEvent } from "./webhooks.mjs";
@@ -343,6 +345,7 @@ function formatAppointmentRow(row, baseOrigin = "", clinicName = "") {
     depositCents: row.deposit_cents,
     depositStatus: row.deposit_status,
     depositPaidAt: row.deposit_paid_at || null,
+    depositDueAt: depositDueAt(row),
     pixTxid: row.pix_txid || "",
     pixPayload: row.pix_payload || "",
     confirmToken: row.confirm_token || null,
@@ -851,12 +854,15 @@ export function createAdminRouter(db) {
 
           if (startMs <= next48hMs && row.patient_id) {
             const formatted = formatAppointmentRow(row, baseOrigin, clinic.name);
+            const avisouPix = depositCents > 0 && row.deposit_status === "reported";
+            const semSinal = depositCents > 0 && row.deposit_status === "pending";
             immediateActions.push({
               id: `act_appt_${row.id}`,
-              kind: row.deposit_status === "pending" && depositCents > 0 ? "pending_deposit" : "unconfirmed_24h",
+              kind: semSinal || avisouPix ? "pending_deposit" : "unconfirmed_24h",
               priority: "high",
-              title:
-                row.deposit_status === "pending" && depositCents > 0
+              title: avisouPix
+                ? `Conferir Pix avisado · ${row.patient_name || "Paciente"}`
+                : semSinal
                   ? `Sinal Pix pendente · ${row.patient_name || "Paciente"}`
                   : `Confirmar horario · ${row.patient_name || "Paciente"}`,
               subtitle: `${row.service_name || row.title || "Consulta"} em ${formatDateBrShort(dateStr)} as ${formatTimeFromIso(row.starts_at)} com ${row.professional_name || "equipe"}`,
@@ -867,10 +873,7 @@ export function createAdminRouter(db) {
               patientPhone: row.patient_phone || "",
               appointmentId: row.id,
               proposalId: null,
-              actionLabel:
-                row.deposit_status === "pending" && depositCents > 0
-                  ? "Cobrar sinal no WhatsApp"
-                  : "Confirmar no WhatsApp",
+              actionLabel: semSinal ? "Cobrar sinal no WhatsApp" : "Confirmar no WhatsApp",
               whatsappUrl: formatted.whatsappConfirmUrl,
               linkPath: "/admin/agenda",
             });
@@ -1291,7 +1294,7 @@ export function createAdminRouter(db) {
       noShow: appointments.filter((a) => a.status === "no_show").length,
       blocked: appointments.filter((a) => a.kind === "block" || a.status === "blocked").length,
       pendingDeposit: appointments.filter(
-        (a) => a.depositCents > 0 && a.depositStatus === "pending" && a.status !== "cancelled",
+        (a) => a.depositCents > 0 && ["pending", "reported"].includes(a.depositStatus) && a.status !== "cancelled",
       ).length,
     };
 
@@ -1772,6 +1775,7 @@ export function createAdminRouter(db) {
         called_room = ?,
         chief_complaint = ?,
         notes = ?,
+        hold_expires_at = NULL,
         updated_at = ?
       WHERE id = ? AND clinic_id = ?
     `).run(
@@ -1916,7 +1920,7 @@ export function createAdminRouter(db) {
 
     db.prepare(`
       UPDATE appointments
-      SET status = ?, confirmed_at = ?, checked_in_at = ?, called_at = ?, called_room = ?, updated_at = ?
+      SET status = ?, confirmed_at = ?, checked_in_at = ?, called_at = ?, called_room = ?, hold_expires_at = NULL, updated_at = ?
       WHERE id = ?
     `).run(status, confirmedAt, checkedInAt, calledAt, calledRoom, nowIso, current.id);
 
@@ -2106,6 +2110,14 @@ export function createAdminRouter(db) {
     if (current.kind === "block") {
       return res.status(400).json({ error: "Bloqueios nao possuem sinal Pix.", code: "IS_BLOCK" });
     }
+    const reserva = reabrirReserva(db, current);
+    if (!reserva.ok) {
+      return res.status(409).json({
+        error: "A reserva expirou e o horário não está mais livre. Marque outro horário com o sinal já recebido.",
+        code: "RESERVATION_EXPIRED",
+      });
+    }
+    if (reserva.reaberta) current.status = "scheduled";
 
     const nowIso = new Date().toISOString();
     const amountCents = Math.max(

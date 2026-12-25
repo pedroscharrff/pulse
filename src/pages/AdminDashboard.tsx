@@ -362,7 +362,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setBusyActionId(act.id);
     try {
       if (act.kind === "pending_deposit") {
-        await api.admin.updateAppointment(act.appointmentId, { depositStatus: "paid" });
+        await api.admin.confirmDeposit(act.appointmentId);
         setDoneActionIds((prev) => ({ ...prev, [act.id]: "Sinal baixado" }));
       } else if (act.kind === "waiting_room") {
         await api.admin.updateAppointment(act.appointmentId, { status: "called" });

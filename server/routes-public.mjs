@@ -261,6 +261,96 @@ export function isProfessionalSlotFree(
   };
 }
 
+const HORA_MS = 3600_000;
+
+/**
+ * Prazo para pagar o sinal: 24 h, terminando no máximo 2 h antes da consulta para dar tempo de outra
+ * pessoa pegar o horário. Se sobrar menos de 1 h para pagar, não expira (null): a recepção resolve.
+ */
+export function prazoDoSinal(startsAt, now = new Date()) {
+  const prazo = Math.min(now.getTime() + 24 * HORA_MS, new Date(startsAt).getTime() - 2 * HORA_MS);
+  return prazo - now.getTime() >= HORA_MS ? new Date(prazo).toISOString() : null;
+}
+
+/** Até quando pagar, no horário de São Paulo; null quando a reserva não corre risco de expirar. */
+export function depositDueAt(row) {
+  return row.hold_expires_at && row.status === "scheduled" && row.deposit_status === "pending"
+    ? toSaoPauloIso(row.hold_expires_at)
+    : null;
+}
+
+/**
+ * Libera o horário das reservas do site com o prazo do sinal vencido. Quem avisou que pagou, confirmou
+ * presença ou foi mexido pela equipe não entra: ou o status mudou, ou o prazo foi tirado.
+ */
+export function expirarReservas(db, now = new Date()) {
+  const nowIso = now.toISOString();
+  const vencidas = db
+    .prepare(`
+      SELECT id, clinic_id, starts_at, notes, hold_expires_at FROM appointments
+      WHERE hold_expires_at <= ? AND status = 'scheduled' AND deposit_status = 'pending'
+        AND datetime(starts_at) > datetime(?)
+    `)
+    .all(nowIso, nowIso);
+  if (!vencidas.length) return 0;
+
+  const cancelar = db.prepare(
+    "UPDATE appointments SET status = 'cancelled', deposit_status = 'expired', notes = ?, updated_at = ? WHERE id = ?",
+  );
+  const cancelarSinal = db.prepare(
+    "UPDATE transactions SET status = 'cancelled' WHERE appointment_id = ? AND category = 'sinal_pix' AND status = 'pending'",
+  );
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    for (const r of vencidas) {
+      const prazo = toSaoPauloIso(r.hold_expires_at);
+      const linha = `[${nowIso.slice(0, 16)}] Reserva expirada: sinal não pago até ${prazo.slice(8, 10)}/${prazo.slice(5, 7)} às ${prazo.slice(11, 16)}.`;
+      cancelar.run(r.notes ? `${r.notes}\n${linha}` : linha, nowIso, r.id);
+      cancelarSinal.run(r.id);
+    }
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+  for (const r of vencidas) {
+    dispatchWebhookEvent(db, r.clinic_id, "appointment.cancelled", {
+      appointment_id: r.id,
+      starts_at: r.starts_at,
+      reason: "Sinal não pago no prazo",
+    }).catch(() => {});
+  }
+  return vencidas.length;
+}
+
+/**
+ * O pagamento apareceu depois do prazo: devolve a reserva expirada se o horário ainda estiver livre.
+ * ok: false = alguém já ocupou (ou o horário passou). Fora de reserva expirada não faz nada.
+ */
+export function reabrirReserva(db, appt) {
+  if (appt.status !== "cancelled" || appt.deposit_status !== "expired") return { ok: true, reaberta: false };
+  const clinic = db.prepare("SELECT * FROM clinics WHERE id = ?").get(appt.clinic_id);
+  const prof = db.prepare("SELECT * FROM professionals WHERE id = ? AND active = 1").get(appt.professional_id);
+  if (!prof || !isProfessionalSlotFree(db, clinic, prof, appt.starts_at, appt.duration_min).ok) {
+    return { ok: false, reaberta: false };
+  }
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    db.prepare(
+      "UPDATE appointments SET status = 'scheduled', deposit_status = 'pending', hold_expires_at = NULL, updated_at = ? WHERE id = ?",
+    ).run(new Date().toISOString(), appt.id);
+    db.prepare(
+      "UPDATE transactions SET status = 'pending' WHERE appointment_id = ? AND category = 'sinal_pix' AND status = 'cancelled'",
+    ).run(appt.id);
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
+  dispatchWebhookEvent(db, appt.clinic_id, "appointment.updated", { appointment_id: appt.id, status: "scheduled" }).catch(() => {});
+  return { ok: true, reaberta: true };
+}
+
 /**
  * Calcula todos os slots livres reais (sem conflito) para 1 ou mais dias.
  */
@@ -631,6 +721,7 @@ export function createPublicRouter(db) {
       let slotCheck = null;
       let patientId = null;
       let transactionId = null;
+      let holdExpiresAt = null;
 
       db.exec("BEGIN IMMEDIATE");
       try {
@@ -741,13 +832,15 @@ export function createPublicRouter(db) {
         }
 
         const depositStatus = depositCents > 0 ? "pending" : "none";
+        // Sem Pix na tela o paciente não tem como pagar agora: aí a reserva não expira.
+        holdExpiresAt = pixResult ? prazoDoSinal(slotCheck.startsAt) : null;
         db.prepare(`
           INSERT INTO appointments (
             id, clinic_id, patient_id, professional_id, service_id, kind, title,
             starts_at, ends_at, duration_min, status, price_cents, deposit_cents,
             deposit_status, pix_txid, pix_payload, confirm_token, triage_token,
-            chief_complaint, channel, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, 'consultation', ?, ?, ?, ?, 'scheduled', ?, ?, ?, ?, ?, ?, ?, ?, 'site', ?, ?)
+            chief_complaint, channel, hold_expires_at, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, 'consultation', ?, ?, ?, ?, 'scheduled', ?, ?, ?, ?, ?, ?, ?, ?, 'site', ?, ?, ?)
         `).run(
           appointmentId,
           clinic.id,
@@ -766,6 +859,7 @@ export function createPublicRouter(db) {
           confirmToken,
           triageToken,
           chiefComplaint,
+          holdExpiresAt,
           nowIso,
           nowIso,
         );
@@ -841,6 +935,7 @@ export function createPublicRouter(db) {
           priceCents: service.price_cents,
           depositCents,
           depositStatus: depositCents > 0 ? "pending" : "none",
+          depositDueAt: holdExpiresAt && toSaoPauloIso(holdExpiresAt),
           confirmToken,
           triageToken,
         },
@@ -929,6 +1024,7 @@ export function createPublicRouter(db) {
           depositCents: row.deposit_cents,
           depositStatus: row.deposit_status,
           depositPaidAt: row.deposit_paid_at,
+          depositDueAt: depositDueAt(row),
           confirmedAt: row.confirmed_at,
           triageCompletedAt: row.triage_completed_at,
           confirmToken: row.confirm_token,
@@ -1027,6 +1123,13 @@ export function createPublicRouter(db) {
     }
 
     if (action === "declare_pix") {
+      const reserva = reabrirReserva(db, row);
+      if (!reserva.ok) {
+        return res.status(409).json({
+          error: "O prazo do sinal venceu e este horário não está mais livre. Mande o comprovante para a recepção escolher outro horário com você.",
+          code: "RESERVATION_EXPIRED",
+        });
+      }
       const nextDeposit = row.deposit_status === "paid" ? "paid" : "reported";
       const noteLine = `[${nowIso.slice(0, 16)}] Paciente informou pagamento do sinal Pix pelo portal.`;
       const nextNotes = row.notes ? `${row.notes}\n${noteLine}` : noteLine;
@@ -1045,6 +1148,7 @@ export function createPublicRouter(db) {
       return res.json({
         ok: true,
         action: "declare_pix",
+        status: reserva.reaberta ? "scheduled" : row.status,
         depositStatus: nextDeposit,
         message: "Aviso de Pix enviado para a recepcao conferir rapidamente.",
       });
@@ -1212,6 +1316,14 @@ export function createPublicRouter(db) {
       });
     }
 
+    // Dado de saúde só entra com o aceite explícito: ausência não é consentimento (LGPD, art. 11).
+    if (body.consentLgpd !== true) {
+      return res.status(400).json({
+        error: "Marque a autorização de privacidade para enviar sua pré-triagem.",
+        code: "CONSENT_REQUIRED",
+      });
+    }
+
     // Só guarda o que veio nesta triagem (nada do cadastro anterior entra no formulário).
     const existingTriage = {};
     const mergedTriage = {
@@ -1228,7 +1340,7 @@ export function createPublicRouter(db) {
       painLevel: body.painLevel != null ? Number(body.painLevel) : existingTriage.painLevel ?? null,
       pregnant: Boolean(body.pregnant),
       smoker: Boolean(body.smoker),
-      consentLgpd: body.consentLgpd !== false,
+      consentLgpd: true,
       submittedAt: new Date().toISOString(),
     };
 

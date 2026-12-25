@@ -3,6 +3,7 @@
  * Rodar só este arquivo: node --test scripts/regressoes.test.mjs
  */
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -15,6 +16,7 @@ process.env.PULSO_SUS_DB_PATH = path.join(tmp, "sus.sqlite");
 const { createApp } = await import("../server/index.mjs");
 const { closeSusDatabase, extractBdsiaPackage } = await import("../server/datasus.mjs");
 const { hashPassword } = await import("../server/db.mjs");
+const { expirarReservas, prazoDoSinal } = await import("../server/routes-public.mjs");
 
 const SLUG = "dra-helena-vilar"; // clínica de exemplo (cli_helena)
 let db, server, base;
@@ -37,6 +39,23 @@ function novoPaciente(id, name, extra = {}) {
   db.prepare("INSERT INTO patients (id, clinic_id, name, phone, cpf, notes, created_at, updated_at) VALUES (?, 'cli_helena', ?, ?, ?, ?, ?, ?)")
     .run(id, name, extra.phone || "5511900000000", extra.cpf || "", extra.notes || "", agora, agora);
   return id;
+}
+
+const HORA = 3600_000;
+const consulta = (reserva) => ({ ...db.prepare("SELECT * FROM appointments WHERE id = ?").get(reserva.appointment.id) });
+const cobranca = (id) => ({ ...db.prepare("SELECT * FROM transactions WHERE appointment_id = ? AND category = 'sinal_pix'").get(id) });
+
+const comSinal = async () => (await call("GET", `/api/public/clinic/${SLUG}`)).json.services.find((s) => s.depositCents > 0);
+/** Último horário livre dos próximos 10 dias. */
+const livre = async (prof = "") =>
+  (await call("GET", `/api/public/clinic/${SLUG}/slots?days=10&serviceId=${(await comSinal()).id}&professionalId=${prof}`)).json.slots.at(-1).startsAt;
+
+/** Reserva pelo site um serviço com sinal. */
+async function reservar(name, phone, extra = {}) {
+  const svc = await comSinal();
+  const startsAt = extra.startsAt || (await livre());
+  const r = await call("POST", `/api/public/clinic/${SLUG}/book`, { body: { name, phone, serviceId: svc.id, ...extra, startsAt } });
+  return { status: r.status, reserva: r.json, startsAt };
 }
 
 before(async () => {
@@ -211,6 +230,214 @@ test("Link do paciente: só confirma, reagenda ou cancela consulta em aberto", a
   assert.notEqual(linha().starts_at, antigo);
   assert.equal((await agir("cancel")).status, 200);
   assert.equal(linha().status, "cancelled");
+});
+
+test("Pré-triagem: sem o aceite explícito da LGPD nada é gravado", async () => {
+  const { reserva } = await reservar("Aceite Lgpd", "11955550001");
+  const url = `/api/public/triage/${reserva.appointment.triageToken}`;
+  const ficha = () => db.prepare("SELECT triage_json, allergies, chief_complaint FROM patients WHERE id = ?").get(reserva.patient.id);
+  const antes = ficha();
+  const dados = { chiefComplaint: "Dor de cabeça", allergies: "Dipirona" };
+
+  for (const aceite of [{}, { consentLgpd: false }, { consentLgpd: null }, { consentLgpd: "true" }, { consentLgpd: 1 }]) {
+    const r = await call("POST", url, { body: { ...dados, ...aceite } });
+    assert.equal(r.status, 400, JSON.stringify(aceite));
+    assert.equal(r.json.code, "CONSENT_REQUIRED");
+  }
+  assert.deepEqual(ficha(), antes, "a ficha não mudou");
+  assert.equal(consulta(reserva).triage_completed_at, null);
+
+  assert.equal((await call("POST", url, { body: { ...dados, consentLgpd: true } })).status, 200);
+  assert.equal(JSON.parse(ficha().triage_json).consentLgpd, true);
+});
+
+test("Prazo do sinal: 24 h, no máximo até 2 h antes da consulta; em cima da hora não expira", () => {
+  const agora = new Date("2026-01-05T12:00:00.000Z");
+  const daqui = (h) => new Date(agora.getTime() + h * HORA).toISOString();
+  assert.equal(prazoDoSinal(daqui(72), agora), daqui(24));
+  assert.equal(prazoDoSinal(daqui(26), agora), daqui(24));
+  assert.equal(prazoDoSinal(daqui(12), agora), daqui(10));
+  assert.equal(prazoDoSinal(daqui(3), agora), daqui(1));
+  assert.equal(prazoDoSinal(daqui(2.9), agora), null);
+  assert.equal(prazoDoSinal(daqui(0.5), agora), null);
+});
+
+test("Reserva sem sinal: vence no prazo, libera o horário e cancela a cobrança", async () => {
+  db.prepare("UPDATE appointments SET hold_expires_at = NULL").run(); // reservas dos outros testes
+  const { reserva, startsAt } = await reservar("Reserva Vencida", "11955550002");
+  const { id, confirmToken, depositDueAt } = reserva.appointment;
+  const prazo = new Date(depositDueAt).getTime();
+  assert.ok(reserva.pix?.payload && prazo > Date.now(), "a tela mostra o Pix e até quando pagar");
+  assert.equal((await call("GET", `/api/public/confirm/${confirmToken}`)).json.appointment.depositDueAt, depositDueAt);
+  assert.equal((await reservar("Outro", "11955550003", { startsAt, professionalId: reserva.professional.id })).status, 409);
+
+  expirarReservas(db, new Date(prazo - 60_000));
+  assert.equal(consulta(reserva).status, "scheduled", "antes do prazo não mexe");
+
+  const depois = new Date(prazo + 60_000);
+  assert.equal(expirarReservas(db, depois), 1);
+  assert.equal(expirarReservas(db, depois), 0, "só uma vez");
+  const linha = consulta(reserva);
+  assert.equal(linha.status, "cancelled");
+  assert.equal(linha.deposit_status, "expired");
+  assert.match(linha.notes, /Reserva expirada: sinal não pago até/);
+  assert.equal(linha.updated_at, depois.toISOString(), "aparece na conciliação da API");
+  assert.equal(cobranca(id).status, "cancelled");
+
+  const link = (await call("GET", `/api/public/confirm/${confirmToken}`)).json.appointment;
+  assert.equal(link.depositStatus, "expired");
+  assert.equal(link.depositDueAt, null);
+  assert.equal((await reservar("Pegou a Vaga", "11955550004", { startsAt, professionalId: reserva.professional.id })).status, 201);
+});
+
+test("Reserva sem sinal: não expira quem pagou, avisou, confirmou, foi mexido pela equipe, não tinha Pix ou é antigo", async () => {
+  const doPaciente = (r, body) => call("POST", `/api/public/confirm/${r.appointment.confirmToken}`, { body });
+  const daEquipe = (metodo, caminho, body) => call(metodo, `/api/admin/appointments/${caminho}`, { as: "gestao", body });
+  const chaveApi = (await call("POST", "/api/admin/api-keys", { as: "gestao", body: { name: "Integração", scopes: ["read", "write"] } })).json.apiKey;
+  const pelaApi = (caminho, body) =>
+    fetch(`${base}/api/v1/appointments/${caminho}`, { method: "POST", headers: { "Content-Type": "application/json", "X-API-Key": chaveApi }, body: JSON.stringify(body) })
+      .then(async (r) => ({ status: r.status, text: await r.text() }));
+  const casos = {
+    "avisou que pagou": (r) => doPaciente(r, { action: "declare_pix" }),
+    "confirmou presença": (r) => doPaciente(r, { action: "confirm" }),
+    "recepção deu baixa": (r) => daEquipe("POST", `${r.appointment.id}/confirm-deposit`, {}),
+    "recepção anotou": (r) => daEquipe("PATCH", r.appointment.id, { notes: "Paga amanhã" }),
+    "recepção mudou o status": (r) => daEquipe("POST", `${r.appointment.id}/status`, { status: "scheduled" }),
+    "convênio paga": (r) => daEquipe("PUT", `${r.appointment.id}/payer`, { contractId: null }),
+    "remarcada pela API": async (r) => pelaApi(`${r.appointment.id}/reschedule`, { startsAt: await livre(r.professional.id) }),
+    "baixa pela API": (r) => pelaApi(`${r.appointment.id}/confirm`, { depositPaid: true }),
+    "reserva de antes da atualização": (r) => db.prepare("UPDATE appointments SET hold_expires_at = NULL WHERE id = ?").run(r.appointment.id),
+  };
+  const guardadas = [];
+  let fone = 11955551000;
+  for (const [caso, agir] of Object.entries(casos)) {
+    const { reserva } = await reservar(caso, String((fone += 1)));
+    assert.ok(consulta(reserva).hold_expires_at, caso);
+    const r = await agir(reserva);
+    if (r?.text) assert.equal(r.status, 200, `${caso}: ${r.text}`);
+    guardadas.push([caso, reserva]);
+  }
+  const naClinica = await reservar("paga na clínica", "11955552001", { pagarNaClinica: true });
+  assert.equal(naClinica.reserva.appointment.depositDueAt, null);
+  guardadas.push(["paga na clínica", naClinica.reserva]);
+
+  const chave = db.prepare("SELECT pix_key FROM clinics WHERE id = 'cli_helena'").get().pix_key;
+  db.prepare("UPDATE clinics SET pix_key = '' WHERE id = 'cli_helena'").run();
+  const semChave = await reservar("clínica sem chave Pix", "11955552002");
+  db.prepare("UPDATE clinics SET pix_key = ? WHERE id = 'cli_helena'").run(chave);
+  assert.equal(semChave.reserva.appointment.depositStatus, "pending");
+  assert.equal(semChave.reserva.appointment.depositDueAt, null, "sem Pix na tela não há como pagar");
+  guardadas.push(["clínica sem chave Pix", semChave.reserva]);
+
+  // Servidor desligado no prazo e religado depois da consulta: o que já passou não é cancelado.
+  const passou = await reservar("consulta que já passou", "11955552003");
+  const fim = new Date(new Date(passou.startsAt).getTime() + 60_000);
+  for (const quando of [fim, new Date(Date.now() + 30 * 24 * HORA)]) expirarReservas(db, quando);
+  guardadas.push(["consulta que já passou", passou.reserva]);
+
+  for (const [caso, reserva] of guardadas) assert.notEqual(consulta(reserva).status, "cancelled", caso);
+});
+
+test("Pix que aparece depois do prazo: devolve a reserva se o horário estiver livre; se não, avisa e não muda nada", async () => {
+  const vencer = async (nome, fone) => {
+    const r = await reservar(nome, fone);
+    db.prepare("UPDATE appointments SET hold_expires_at = '2020-01-01T00:00:00.000Z' WHERE id = ?").run(r.reserva.appointment.id);
+    expirarReservas(db);
+    assert.equal(consulta(r.reserva).status, "cancelled");
+    return r;
+  };
+  const avisar = (r) => call("POST", `/api/public/confirm/${r.reserva.appointment.confirmToken}`, { body: { action: "declare_pix" } });
+  const baixar = (r) => call("POST", `/api/admin/appointments/${r.reserva.appointment.id}/confirm-deposit`, { as: "recepcao", body: {} });
+
+  const avisou = await vencer("Avisou Depois", "11955553001");
+  const aviso = await avisar(avisou);
+  assert.equal(aviso.status, 200, aviso.text);
+  assert.equal(aviso.json.status, "scheduled");
+  assert.equal(aviso.json.depositStatus, "reported");
+  assert.equal(cobranca(avisou.reserva.appointment.id).status, "pending");
+  expirarReservas(db, new Date(Date.now() + 48 * HORA));
+  assert.equal(consulta(avisou.reserva).status, "scheduled", "não expira de novo");
+
+  const pagou = await vencer("Pagou Depois", "11955553002");
+  const baixa = await baixar(pagou);
+  assert.equal(baixa.status, 200, baixa.text);
+  assert.equal(baixa.json.appointment.status, "confirmed");
+  assert.equal(baixa.json.appointment.depositStatus, "paid");
+  assert.equal(cobranca(pagou.reserva.appointment.id).status, "paid");
+
+  const perdeu = await vencer("Perdeu a Vaga", "11955553003");
+  assert.equal((await reservar("Chegou Antes", "11955553004", { startsAt: perdeu.startsAt, professionalId: perdeu.reserva.professional.id })).status, 201);
+  const antes = [consulta(perdeu.reserva), cobranca(perdeu.reserva.appointment.id)];
+  for (const agir of [avisar, baixar]) {
+    const r = await agir(perdeu);
+    assert.equal(r.status, 409);
+    assert.equal(r.json.code, "RESERVATION_EXPIRED");
+  }
+  assert.deepEqual([consulta(perdeu.reserva), cobranca(perdeu.reserva.appointment.id)], antes);
+
+  // Mesma regra para a baixa pela API v1.
+  const chaveApi = (await call("POST", "/api/admin/api-keys", { as: "gestao", body: { name: "Baixa", scopes: ["read", "write"] } })).json.apiKey;
+  const baixarApi = (r) =>
+    fetch(`${base}/api/v1/appointments/${r.reserva.appointment.id}/confirm`, { method: "POST", headers: { "Content-Type": "application/json", "X-API-Key": chaveApi }, body: '{"depositPaid":true}' });
+  assert.equal((await baixarApi(perdeu)).status, 409);
+  const pelaApi = await vencer("Pagou Pela Api", "11955553006");
+  assert.equal((await baixarApi(pelaApi)).status, 200);
+  assert.equal(consulta(pelaApi.reserva).status, "confirmed");
+  assert.equal(cobranca(pelaApi.reserva.appointment.id).status, "paid");
+
+  // Quem expirou e mesmo assim chegou na clínica: a baixa não tira o paciente da fila.
+  const chegou = await vencer("Chegou Mesmo Assim", "11955553005");
+  assert.equal((await call("POST", `/api/admin/appointments/${chegou.reserva.appointment.id}/checkin`, { as: "recepcao" })).status, 200);
+  assert.equal((await baixar(chegou)).json.appointment.status, "waiting");
+});
+
+test("Pix avisado pelo paciente continua na lista de conferência da recepção", async () => {
+  const { reserva } = await reservar("Avisou Pix", "11955554001");
+  const dia = reserva.appointment.startsAt.slice(0, 10);
+  const pendentes = async () => (await call("GET", `/api/admin/appointments?from=${dia}&to=${dia}`, { as: "recepcao" })).json.counts.pendingDeposit;
+  const antes = await pendentes();
+  await call("POST", `/api/public/confirm/${reserva.appointment.confirmToken}`, { body: { action: "declare_pix" } });
+  assert.equal(await pendentes(), antes);
+
+  // O painel mostra as próximas 48 h, pelas de maior valor.
+  db.prepare("UPDATE appointments SET starts_at = ?, ends_at = ?, price_cents = 9900000 WHERE id = ?")
+    .run(new Date(Date.now() + 20 * HORA).toISOString(), new Date(Date.now() + 21 * HORA).toISOString(), reserva.appointment.id);
+  const painel = JSON.stringify((await call("GET", "/api/admin/overview", { as: "gestao" })).json);
+  assert.match(painel, /Conferir Pix avisado · Avisou Pix/);
+});
+
+test("Servidor de verdade: ao ligar já libera as reservas vencidas", async () => {
+  const pasta = path.join(tmp, "servidor");
+  fs.mkdirSync(pasta);
+  const arquivo = path.join(pasta, "db.sqlite");
+  const { reserva } = await reservar("Servidor Ligou", "11955555001");
+  db.prepare("UPDATE appointments SET hold_expires_at = '2020-01-01T00:00:00.000Z' WHERE id = ?").run(reserva.appointment.id);
+  db.exec(`VACUUM INTO '${arquivo.replaceAll("'", "''")}'`);
+  db.prepare("UPDATE appointments SET hold_expires_at = NULL WHERE id = ?").run(reserva.appointment.id);
+
+  const processo = spawn(process.execPath, ["server/index.mjs"], {
+    env: { ...process.env, PORT: "0", HOST: "127.0.0.1", PULSO_DB_PATH: arquivo, PULSO_WHATSAPP_DIR: path.join(pasta, "wa"), PULSO_EXAMES_DIR: path.join(pasta, "exames"), PULSO_MIDIA_DIR: path.join(pasta, "midia") },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let saida = "";
+  try {
+    await new Promise((ok, falha) => {
+      const ouvir = (b) => { saida += b; if (saida.includes("Pulso rodando")) ok(); };
+      processo.stdout.on("data", ouvir);
+      processo.stderr.on("data", ouvir);
+      processo.once("exit", () => falha(new Error(`o servidor não ligou: ${saida}`)));
+    });
+  } finally {
+    const fechou = new Promise((r) => processo.once("exit", r));
+    if (processo.exitCode === null) {
+      processo.kill();
+      await fechou;
+    }
+  }
+  const { DatabaseSync } = await import("node:sqlite");
+  const copia = new DatabaseSync(arquivo);
+  assert.equal(copia.prepare("SELECT status FROM appointments WHERE id = ?").get(reserva.appointment.id).status, "cancelled");
+  copia.close();
 });
 
 test("Site: a clínica de exemplo sai da raiz e da lista quando existe uma de verdade", async () => {
